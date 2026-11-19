@@ -151,11 +151,36 @@ End Rct3Solve.
 
 (* --- the logged value, and the outcome law ----------------------------- *)
 
+(* The runner reads the state's OWN graph, which a [Randomize 1] has already
+   cut.  [Correctness.eval_cut_randomize] says that changes no value, so
+   [rct3_Y] is reused verbatim on the cut graph. *)
+Lemma eval_rct3_Y_cut (w : context dom_3) :
+  Main.eval (Main.remove_incoming 1 G3)
+    (Main.randomize_graphfun 1 (elab enc_3 dec_3 tF_3)) 2 (to_assign enc_3 w)
+  = @enc_3 y3 (h3 (w x3) (w z3)).
+Proof.
+rewrite (Correctness.eval_cut_randomize G3 (elab enc_3 dec_3 tF_3) 1 2
+           (to_assign enc_3 w) G3_wf G3_acyc erefl
+           (to_assign_complete enc_3 w) erefl).
+by rewrite /Main.eval (rct3_Y w).
+Qed.
+
+Lemma eval_rct3_X_cut (w : context dom_3) :
+  Main.eval (Main.remove_incoming 1 G3)
+    (Main.randomize_graphfun 1 (elab enc_3 dec_3 tF_3)) 1 (to_assign enc_3 w)
+  = @enc_3 x3 (w x3).
+Proof.
+rewrite (Correctness.eval_cut_randomize G3 (elab enc_3 dec_3 tF_3) 1 1
+           (to_assign enc_3 w) G3_wf G3_acyc erefl
+           (to_assign_complete enc_3 w) erefl).
+by rewrite /Main.eval (rct3_X w).
+Qed.
+
 Lemma log_val_rct3 (N : nat) (w : context dom_3) :
   log_val enc_3 dec_3 (elab_exp enc_3 dec_3 (te_rct3 N)) w y3
   = h3 (w x3) (w z3).
 Proof.
-rewrite /log_val /elab_exp /elab_ops /= /Main.eval (rct3_Y w) /=.
+rewrite /log_val /elab_exp /elab_ops /= eval_rct3_Y_cut /=.
 by rewrite enc_3K.
 Qed.
 
@@ -663,7 +688,7 @@ Proof. reflexivity. Qed.
 Lemma log_val_rct3_full_X (N : nat) (w : context dom_3) :
   log_val enc_3 dec_3 (elab_exp enc_3 dec_3 (te_rct3_full N)) w x3 = w x3.
 Proof.
-rewrite /log_val /elab_exp /elab_ops /= /Main.eval (rct3_X w) /=.
+rewrite /log_val /elab_exp /elab_ops /= eval_rct3_X_cut /=.
 by rewrite enc_3K.
 Qed.
 
@@ -672,7 +697,7 @@ Lemma log_val_rct3_full_Y (N : nat) (w : context dom_3) :
   log_val enc_3 dec_3 (elab_exp enc_3 dec_3 (te_rct3_full N)) w y3
   = h3 (w x3) (w z3).
 Proof.
-rewrite /log_val /elab_exp /elab_ops /= /Main.eval (rct3_Y w) /=.
+rewrite /log_val /elab_exp /elab_ops /= eval_rct3_Y_cut /=.
 by rewrite enc_3K.
 Qed.
 

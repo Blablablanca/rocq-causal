@@ -1,0 +1,146 @@
+\documentclass[11pt,a4paper]{article}
+
+\usepackage[utf8]{inputenc}
+\usepackage[T1]{fontenc}
+\usepackage{amsmath,amssymb,amsthm}
+\usepackage[margin=1.1in]{geometry}
+\usepackage{xcolor}
+\usepackage{hyperref}
+\hypersetup{colorlinks=true,linkcolor=blue!50!black,citecolor=black,urlcolor=blue!50!black}
+
+\title{\textbf{Scope}}
+\author{}
+\date{}
+
+\begin{document}
+\maketitle
+
+\section{The problem}
+
+\subsection{The question}
+
+Fix a causal model with graph $G$, a response $Y$, and treatments
+$X_1,\dots,X_n$. The target is
+\[
+  Q \;:=\; P\bigl(Y \mid do(X_1{=}x_1,\dots,X_n{=}x_n)\bigr).
+\]
+A \emph{protocol} $e$ is a list of operations. Running it on $N$ units yields a
+dataset $D_N(e)$; write $P_e$ for the distribution the protocol induces, and
+$\widehat{Q}_N$ for the number the analysis computes from $D_N(e)$.
+
+Asking whether $e$ is a good design for $Q$ is asking three things.
+
+\begin{description}
+\item[(a) Adequacy.] Does $D_N(e)$ hold what the analysis reads? The failure
+  is that a number in the dataset is not the variable the model speaks about,
+  and the version a protocol controls is \emph{when} the reading was taken. A
+  read records a node's value as of the moment it runs, so a covariate called
+  ``baseline'' but collected after randomisation is recorded under conditions
+  the analysis does not assume --- a known hazard in trial practice, and
+  invisible to any check on the graph alone. Note that (b) is a claim about the
+  distribution $P_e$ and never mentions a file; (a) is what ties the file to
+  $P_e$.
+\item[(b) Identification.] Is $Q$ fixed by $P_e$? There are two routes, and
+  they do not use the same distribution.
+  \begin{itemize}
+  \item \emph{Surgery.} If $e$ randomises $X_1,\dots,X_n$, then
+    $Q = P_e(Y \mid X_1{=}x_1,\dots,X_n{=}x_n)$: a plain conditional in the
+    \emph{experimental} distribution.
+  \item \emph{Adjustment.} If $e$ cannot intervene on some $X_i$, a graphical
+    criterion on the post-protocol graph --- back-door, front-door, or the ID
+    algorithm --- may still express $Q$ in the \emph{observational}
+    distribution, as an adjustment formula rather than a bare conditional.
+  \end{itemize}
+\item[(c) Estimation.] Does $\widehat{Q}_N \to Q$, with a bound at finite $N$?
+\end{description}
+
+Only (b) is a question the existing literature asks. (c) is statistics'
+question, but it can only be posed once the dataset is granted to be a sample
+from $P_e$ --- which is (a). And (a) is nobody's question, because it is about
+a protocol, and no existing framework has a protocol as an object.
+
+In one line: \textbf{can we carry out an experiment that successfully
+estimates $Q$?} The answer should be decidable from the text of the program,
+and proved against a semantics in which the program runs.
+
+\subsection{Why (a) is nobody's question}
+
+An experiment enters the identification literature only as a
+$do$-assignment, and a $do$-assignment is not a procedure.
+
+Order cannot live there. Replacing one node's mechanism leaves the others
+alone, so two interventions on distinct nodes commute, and two on the same
+node collapse to the later one. Both facts are proved in the development
+(\texttt{do\_graphfun\_comm}, \texttt{do\_graphfun\_last}). So a sequence of
+interventions is remembered only as an assignment map: two sequences with the
+same last write per variable are indistinguishable. Sequence \emph{can} be
+expressed, as the $g$-methods do, by indexing nodes with time --- but then the
+order sits in the node names a modeller chose, not in anything checked.
+
+Measurement is the act that is missing outright. A $do$-assignment changes the
+model and says nothing about what was \emph{recorded}. In our language
+\texttt{Measure} reads the current mechanisms and appends to a log, so it is
+the only operation whose result depends on when it runs. Without it a protocol
+really would collapse to a set of assignments, and (a) could not even be
+stated.
+
+\subsection{Why the errors live there}
+
+A protocol is an ordered list of acts: assign, wait, randomise, read, read
+again, drop. A graph says none of that. It has no order, no record of what
+was written down, and no mark on a value that was forced rather than seen.
+So each of these is a real design error that a graph-level check cannot see:
+
+\begin{itemize}
+\item \textbf{Reading a column that was never measured.} A lookup with a
+      default hands back a believable number for a column that does not
+      exist, so the mistake makes data rather than an error.
+\item \textbf{Acting in the wrong order.} Randomising after measuring gives a
+      different joint law from the same graph and the same acts.
+\item \textbf{Reading an observed column as a randomised one.} The claim is
+      interventional; the column behind it is not.
+\item \textbf{Conditioning on what the protocol made.} Splitting on a
+      quantity measured after treatment, or on who survived to the end,
+      brings back the dependence randomising removed.
+\item \textbf{Claiming an effect on a node the protocol never touches.} The
+      query and the acts are about different variables, and nothing compares
+      them.
+\end{itemize}
+
+None of these is an error \emph{in the graph}. Each is a \textbf{mismatch
+between procedure and estimand}, under a graph that may be right. They go
+unchecked because the procedure is not a formal object.
+
+A design can also fail in a second, simpler way: it may be \emph{unrunnable},
+asking for a reading nobody can take. Our graphs carry a label for nodes that
+cannot be measured, and a read on such a node is rejected as ill-formed
+before identification is even asked about. The two modes should stay apart:
+
+\begin{itemize}
+\item \textbf{Not runnable.} The protocol cannot be carried out. Decided by
+      checking its operations against the labels.
+\item \textbf{Runnable, wrong estimand.} The protocol runs and produces data,
+      but the data do not identify $Q$. This is the harder mode, and the one
+      the list above collects.
+\end{itemize}
+
+\subsection{What this does not claim}
+
+The graph is an \emph{input}. This project does not find causal structure,
+does not test a graph against data, and will not say a confounder is missing.
+If an edge is absent from $G$, every theorem still holds and every check
+still passes --- about the wrong model, silently.
+
+Measurement is exact by construction. A read records the value the model
+assigns, so a proxy standing in for the modelled variable, instrument error,
+and a derived column whose definition has drifted are all outside what
+adequacy can see. Of the ways a dataset can fail to hold what the analysis
+reads, only timing is covered.
+
+Saying so is part of the point. Today graph correctness and procedural
+correctness are argued in one informal paragraph, and a reader cannot tell
+which one an objection hits. Checking the procedural half \emph{separates}
+them. What stays informal is one claim, ``this graph is the right graph,''
+now stated on its own and open to attack on its own.
+
+\end{document}

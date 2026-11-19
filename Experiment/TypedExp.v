@@ -242,9 +242,8 @@ Variable P : forall n : Node G, R.-fdist (dom n).
 Definition log_val (e : Main.experiment) (w : context dom) (n : Node G) : dom n :=
   dec n (odflt 0
     (get_assigned_value
-       (Main.log (Main.run_unit_total (Main.dag (Main.init_graph e))
-                    (to_assign enc w)
-                    (Main.mk_unit_state (Main.init_fun e) nil)
+       (Main.log (Main.run_unit_total (to_assign enc w)
+                    (Main.init_state e)
                     (Main.ops e)))
        (ssval n))).
 
@@ -673,30 +672,39 @@ Qed.
 
 Lemma log_val_rand_fst (te : texperiment dom) (a n : Node G)
     (w : context dom) :
+  G_well_formed G = true -> contains_cycle G = false ->
   te_ops te = @TRandomize G dom a :: @TMeasure G dom a
                 :: @TMeasure G dom n :: nil ->
   log_val (elab_exp enc dec te) w a = solve_rand enc dec (te_mech te) a w a.
 Proof.
-move=> Hops; rewrite /log_val /elab_exp /elab_ops Hops /= Nat.eqb_refl /=.
+move=> Hwf Hcyc Hops.
+rewrite /log_val /elab_exp /elab_ops Hops /= Nat.eqb_refl /=.
+rewrite (Correctness.eval_cur_graph_randomize (te_aug te) _ _ _ _ Hwf Hcyc
+           (node_in_graph_ssval a) (to_assign_complete enc w)
+           (node_in_graph_ssval a)).
 by rewrite /solve_rand.
 Qed.
 
 Lemma log_val_rand_snd (te : texperiment dom) (a n : Node G)
     (w : context dom) :
+  G_well_formed G = true -> contains_cycle G = false ->
   te_ops te = @TRandomize G dom a :: @TMeasure G dom a
                 :: @TMeasure G dom n :: nil ->
   log_val (elab_exp enc dec te) w n = solve_rand enc dec (te_mech te) a w n.
 Proof.
-move=> Hops.
+move=> Hwf Hcyc Hops.
 (* [n = a] is not an exception: the log then carries a's entry twice, and
    first-match returns the first, whose value is the same one -- so the
    claim collapses to the first column. *)
 have [Hna|Hna] := altP (n =P a).
-  rewrite Hna in Hops *; exact: (@log_val_rand_fst te a a w Hops).
+  rewrite Hna in Hops *; exact: (@log_val_rand_fst te a a w Hwf Hcyc Hops).
 have Han : (ssval a =? ssval n) = false.
   apply/Nat.eqb_neq => E.
   by move/eqP: Hna; apply; exact: (esym (val_inj E)).
 rewrite /log_val /elab_exp /elab_ops Hops /= Han Nat.eqb_refl /=.
+rewrite (Correctness.eval_cur_graph_randomize (te_aug te) _ _ _ _ Hwf Hcyc
+           (node_in_graph_ssval a) (to_assign_complete enc w)
+           (node_in_graph_ssval n)).
 by rewrite /solve_rand.
 Qed.
 
@@ -710,7 +718,7 @@ Lemma rand_full_fst_law (te : texperiment dom) (a n : Node G) :
 Proof.
 move=> Hwf Hcyc Hops; rewrite /fdist_log_val.
 rewrite -(fdist_context_marginal P a); apply: dmap_eq => w.
-rewrite (@log_val_rand_fst te a n w Hops).
+rewrite (@log_val_rand_fst te a n w Hwf Hcyc Hops).
 exact: (solve_rand_self encK (te_mech te) a w Hwf Hcyc).
 Qed.
 
@@ -736,7 +744,8 @@ rewrite /fdist_log_pair.
 transitivity (dmap (fun w : context dom =>
     (w a, solve_do enc dec (te_mech te) a (w a) w n)) (fdist_context P)).
   apply: dmap_eq => w.
-  rewrite (@log_val_rand_fst te a n w Hops) (@log_val_rand_snd te a n w Hops).
+  rewrite (@log_val_rand_fst te a n w Hwf Hcyc Hops)
+        (@log_val_rand_snd te a n w Hwf Hcyc Hops).
   rewrite (solve_rand_self encK (te_mech te) a w Hwf Hcyc).
   by rewrite (solve_randE enc dec (te_mech te) a w n Hwf Hcyc).
 by rewrite (@dmap_split_off G dom R P a (dom n)
@@ -804,15 +813,19 @@ Proof. by elim: ns => [|m ns IH] //=; rewrite IH. Qed.
    hands each node its own entry. *)
 Lemma log_val_randomized (te : texperiment dom) (a n : Node G)
     (ns : list (Node G)) (w : context dom) :
+  G_well_formed G = true -> contains_cycle G = false ->
   te_ops te = @TRandomize G dom a :: map (@TMeasure G dom) ns ->
   n \in ns ->
   log_val (elab_exp enc dec te) w n = solve_rand enc dec (te_mech te) a w n.
 Proof.
-move=> Hops Hn.
+move=> Hwf Hcyc Hops Hn.
 have Hin : List.In (ssval n) (map (fun m : Node G => ssval m) ns).
   by apply: List.in_map; apply: mem_In; exact: Hn.
 rewrite /log_val /elab_exp /elab_ops Hops /= elab_measures.
 rewrite (Correctness.log_run_measures _ _ _ _ _ Hin).
+rewrite (Correctness.eval_cur_graph_randomize (te_aug te) _ _ _ _ Hwf Hcyc
+           (node_in_graph_ssval a) (to_assign_complete enc w)
+           (node_in_graph_ssval n)).
 by rewrite /solve_rand.
 Qed.
 
@@ -873,10 +886,10 @@ transitivity (dmap (fun w : context dom =>
               solve_do enc dec (te_mech te) a (w a) w (tnth ms i)]
              : logrec ms))) (fdist_context P)).
   apply: dmap_eq => w.
-  rewrite (@log_val_randomized te a a (a :: ms) w Hops (mem_head a ms)).
+  rewrite (@log_val_randomized te a a (a :: ms) w Hwf Hcyc Hops (mem_head a ms)).
   rewrite (solve_rand_self encK (te_mech te) a w Hwf Hcyc).
   congr (_, _); apply/ffunP => i; rewrite /log_rec !ffunE.
-  rewrite (@log_val_randomized te a (tnth ms i) (a :: ms) w Hops);
+  rewrite (@log_val_randomized te a (tnth ms i) (a :: ms) w Hwf Hcyc Hops);
     last by rewrite inE mem_tnth orbT.
   by rewrite (solve_randE enc dec (te_mech te) a w (tnth ms i) Hwf Hcyc).
 rewrite /fdist_do_rec.
@@ -952,7 +965,7 @@ Lemma rand_many_fst_law (te : texperiment dom) (a : Node G)
 Proof.
 move=> Hwf Hcyc Hops; rewrite /fdist_log_val.
 rewrite -(fdist_context_marginal P a); apply: dmap_eq => w.
-rewrite (@log_val_randomized te a a (a :: ms) w Hops (mem_head a ms)).
+rewrite (@log_val_randomized te a a (a :: ms) w Hwf Hcyc Hops (mem_head a ms)).
 exact: (solve_rand_self encK (te_mech te) a w Hwf Hcyc).
 Qed.
 
@@ -1009,8 +1022,8 @@ rewrite /fdist_log_pair.
 transitivity (dmap (fun w : context dom =>
     (w a, solve_do enc dec (te_mech te) a (w a) w n)) (fdist_context P)).
   apply: dmap_eq => w.
-  rewrite (@log_val_randomized te a a (a :: ms) w Hops (mem_head a ms)).
-  rewrite (@log_val_randomized te a n (a :: ms) w Hops Hn).
+  rewrite (@log_val_randomized te a a (a :: ms) w Hwf Hcyc Hops (mem_head a ms)).
+  rewrite (@log_val_randomized te a n (a :: ms) w Hwf Hcyc Hops Hn).
   rewrite (solve_rand_self encK (te_mech te) a w Hwf Hcyc).
   by rewrite (solve_randE enc dec (te_mech te) a w n Hwf Hcyc).
 by rewrite (@dmap_split_off G dom R P a (dom n)

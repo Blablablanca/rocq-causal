@@ -1,0 +1,687 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Protocol Runner</title>
+<style>
+:root{
+  --bg:#fbfaf8; --panel:#fff; --ink:#1a1a1a; --dim:#6b6b6b; --line:#e2ded8;
+  --accent:#2f6f4f; --warn:#a8442a; --pin:#7a5ea8; --code:#f3f0eb;
+}
+@media (prefers-color-scheme:dark){:root:not([data-theme="light"]){
+  --bg:#17181a; --panel:#1f2124; --ink:#eceae6; --dim:#9a9a9a; --line:#33363a;
+  --accent:#6fbf92; --warn:#e08365; --pin:#b49ae0; --code:#24272b;
+}}
+:root[data-theme="dark"]{
+  --bg:#17181a; --panel:#1f2124; --ink:#eceae6; --dim:#9a9a9a; --line:#33363a;
+  --accent:#6fbf92; --warn:#e08365; --pin:#b49ae0; --code:#24272b;
+}
+*{box-sizing:border-box}
+body{margin:0;background:var(--bg);color:var(--ink);
+  font:14px/1.5 ui-sans-serif,system-ui,-apple-system,"Segoe UI",sans-serif}
+code,.mono{font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace}
+header{padding:14px 16px 10px;border-bottom:1px solid var(--line)}
+h1{margin:0;font-size:17px;font-weight:650;letter-spacing:-.01em}
+header p{margin:3px 0 0;color:var(--dim);font-size:12.5px;max-width:70ch}
+.wrap{display:grid;grid-template-columns:minmax(0,1.15fr) minmax(0,1fr);
+  gap:14px;padding:14px 16px 40px;align-items:start}
+@media (max-width:900px){.wrap{grid-template-columns:1fr}}
+.card{background:var(--panel);border:1px solid var(--line);border-radius:9px;
+  padding:12px 13px;margin-bottom:14px}
+.card h2{margin:0 0 9px;font-size:12px;text-transform:uppercase;
+  letter-spacing:.07em;color:var(--dim);font-weight:650}
+.card h2 .src{text-transform:none;letter-spacing:0;font-weight:400;
+  font-family:ui-monospace,Menlo,monospace;font-size:11px;color:var(--dim);
+  opacity:.8;float:right}
+button{font:inherit;font-size:12.5px;padding:4px 9px;border-radius:6px;
+  border:1px solid var(--line);background:var(--panel);color:var(--ink);cursor:pointer}
+button:hover{border-color:var(--accent)}
+button.on{background:var(--accent);border-color:var(--accent);color:#fff}
+button:disabled{opacity:.4;cursor:default}
+button.mini{padding:1px 6px;font-size:11px}
+select,input{font:inherit;font-size:12.5px;padding:3px 6px;border-radius:5px;
+  border:1px solid var(--line);background:var(--bg);color:var(--ink)}
+input[type=number]{width:58px}
+svg{width:100%;height:330px;display:block;border-radius:7px;background:var(--bg);
+  border:1px solid var(--line);touch-action:none}
+.nd{cursor:pointer}
+.nd circle{fill:var(--panel);stroke:var(--ink);stroke-width:1.6}
+.nd.sel circle{stroke:var(--accent);stroke-width:3}
+.nd.pin circle{stroke:var(--pin);stroke-width:2.6;stroke-dasharray:4 2.5}
+.nd.unm circle{stroke-dasharray:2 2.5;opacity:.72}
+.nd text.id{font-size:13px;font-weight:650;text-anchor:middle;fill:var(--ink)}
+.nd text.vl{font-size:11px;text-anchor:middle;fill:var(--accent);font-weight:650;
+  font-family:ui-monospace,Menlo,monospace}
+.eg{stroke:var(--dim);stroke-width:1.5;cursor:pointer;fill:none}
+.eg:hover{stroke:var(--warn);stroke-width:2.5}
+.eg.cut{stroke:var(--line);stroke-dasharray:3 4;opacity:.75}
+.eg.cut:hover{stroke:var(--warn);opacity:1}
+table{border-collapse:collapse;width:100%;font-size:12.5px}
+th,td{text-align:left;padding:3px 7px 3px 0;border-bottom:1px solid var(--line)}
+th{color:var(--dim);font-weight:600;font-size:11px;text-transform:uppercase;
+  letter-spacing:.05em}
+tr:last-child td{border-bottom:none}
+.row{display:flex;gap:7px;align-items:center;flex-wrap:wrap}
+.row+.row{margin-top:7px}
+.bad{color:var(--warn);font-weight:600}
+.ok{color:var(--accent)}
+.dim{color:var(--dim)}
+.banner{border-radius:7px;padding:8px 10px;font-size:12.5px;margin-bottom:10px;
+  border:1px solid var(--warn);color:var(--warn);background:color-mix(in srgb,var(--warn) 9%,transparent)}
+pre{background:var(--code);padding:9px 10px;border-radius:6px;overflow-x:auto;
+  font-size:11.5px;margin:0;white-space:pre-wrap;word-break:break-word}
+.chg{background:color-mix(in srgb,var(--accent) 20%,transparent);
+  border-radius:3px;padding:0 3px}
+ol.ops{list-style:none;margin:0;padding:0;counter-reset:o}
+ol.ops li{counter-increment:o;display:flex;gap:7px;align-items:center;
+  padding:4px 0;border-bottom:1px solid var(--line)}
+ol.ops li:last-child{border-bottom:none}
+ol.ops li::before{content:counter(o);color:var(--dim);font-size:11px;
+  font-family:ui-monospace,Menlo,monospace;min-width:14px}
+ol.ops li.cur{background:color-mix(in srgb,var(--accent) 11%,transparent);
+  border-radius:5px;padding-left:5px;margin-left:-5px}
+ol.ops li.norun{color:var(--warn)}
+.tag{font-size:10.5px;padding:1px 5px;border-radius:4px;border:1px solid var(--line);
+  color:var(--dim);font-family:ui-monospace,Menlo,monospace}
+.hint{font-size:11.5px;color:var(--dim);margin-top:7px}
+input.badin{border-color:var(--warn);color:var(--warn);font-weight:600}
+.note{font-size:11.5px;color:var(--warn);margin-top:6px;line-height:1.45}
+.scroll{max-height:220px;overflow-y:auto}
+</style>
+</head>
+<body>
+<header>
+  <h1>Protocol Runner</h1>
+  <p>Draw a graph, give each node a mechanism, build a protocol, step through it.
+     Every number below is computed by the development's own code, extracted from
+     <code>Experiment/Demo.v</code> &mdash; nothing here reimplements the semantics.
+     Re-run <code>demo/build.sh</code> after changing the Rocq.</p>
+</header>
+
+<div class="wrap">
+<div>
+  <div class="card">
+    <h2>Graph <span class="src">G_well_formed, contains_cycle, topological_sort</span></h2>
+    <div id="banner"></div>
+    <svg id="svg" viewBox="0 0 560 330"></svg>
+    <div class="row" style="margin-top:9px">
+      <button id="addnode">Add node</button>
+      <button id="clear">Clear</button>
+      <button id="preset3">Load G_3</button>
+      <button id="presetC">Load confounded</button>
+      <button id="presetT">Load tandem</button>
+      <span class="dim" id="status"></span>
+    </div>
+    <div class="hint">Click a node then another to add an edge &middot; click an edge to
+      delete it &middot; drag to move &middot; selected node's details are on the right.</div>
+  </div>
+
+  <div class="card">
+    <h2>Protocol <span class="src">operations</span></h2>
+    <div class="row">
+      <select id="opkind">
+        <option value="randomize">Randomize</option>
+        <option value="intervene">Intervene</option>
+        <option value="measure">Measure</option>
+      </select>
+      <select id="opnode"></select>
+      <span id="opvalwrap" style="display:none">= <input type="number" id="opval" min="0" value="1"></span>
+      <button id="addop">Add</button>
+      <button id="clearops" class="mini">Clear all</button>
+    </div>
+    <ol class="ops" id="oplist" style="margin-top:9px"></ol>
+    <div class="hint" id="ophint"></div>
+  </div>
+
+  <div class="card">
+    <h2>Run <span class="src">trace / run_unit_total</span></h2>
+    <div class="row">
+      <button id="prev">&larr;</button>
+      <input type="range" id="cursor" min="0" value="0" style="flex:1;min-width:90px">
+      <button id="next">&rarr;</button>
+      <span class="mono dim" id="curlabel"></span>
+    </div>
+    <div class="row" style="margin-top:10px;align-items:flex-start;gap:18px">
+      <div style="flex:1;min-width:150px">
+        <table><thead><tr><th>node</th><th>value</th></tr></thead>
+        <tbody id="values"></tbody></table>
+        <div class="hint">eval (dag (cur_graph st)) (cur_fun st) n U</div>
+      </div>
+      <div style="flex:1;min-width:150px">
+        <table><thead><tr><th>log</th><th>value</th></tr></thead>
+        <tbody id="logtbl"></tbody></table>
+        <div class="hint">log (run_unit_total U st ops)</div>
+      </div>
+    </div>
+  </div>
+  <div class="card">
+    <h2>Back door <span class="src">syntactic_backdoor</span></h2>
+    <div class="row">response <b class="mono">R</b> <select id="bdr"></select>
+      <span class="dim">treatments <b class="mono">X</b></span> <span id="bdx" class="row" style="gap:4px"></span></div>
+    <div class="row">conditioning <b class="mono">Z</b> <span id="bdz" class="row" style="gap:4px"></span></div>
+    <div id="bdout" style="margin-top:9px"></div>
+  </div>
+</div>
+
+<div>
+  <div class="card">
+    <h2>Node <span class="src">graphfun_of_tables</span></h2>
+    <div id="nodepanel"><span class="dim">Select a node in the graph.</span></div>
+  </div>
+
+  <div class="card">
+    <h2>Context U <span class="src">raw_context</span></h2>
+    <div id="upanel"></div>
+    <div class="hint">One exogenous draw per node. <code>Randomize n</code> makes
+      <code>n</code> read its own entry here, so this is where the coin lives.</div>
+  </div>
+
+  <div class="card">
+    <h2>Check it yourself <span class="src">Compute</span></h2>
+    <p class="hint" style="margin-top:0">Paste into a file importing
+      <code>Experiment.Demo</code> to re-run the same call in Rocq.</p>
+    <pre id="rocq" class="mono"></pre>
+    <div class="row" style="margin-top:8px"><button id="copy">Copy</button></div>
+  </div>
+</div>
+</div>
+
+<script src="demo.js"></script>
+<script>
+"use strict";
+// ---------------------------------------------------------------- state
+let S = { nodes:[], edges:[], tables:{}, U:{}, ops:[], sel:null, cur:0,
+          bd:{R:null, X:[], Z:[]} };
+let parentsOf = {};           // filled from Rocq, never guessed here
+const MODES = [
+  ["source",   "source: value = own draw u"],
+  ["copy",     "copy first parent"],
+  ["sumu",     "(u + sum of parents) mod d"],
+  ["sump",     "(sum of parents) mod d"],
+  ["const",    "constant"],
+  ["custom",   "custom table"],
+];
+
+function nextId(){ let i=1; while(S.nodes.some(n=>n.id===i)) i++; return i; }
+function node(id){ return S.nodes.find(n=>n.id===id); }
+function tbl(id){
+  if(!S.tables[id]) S.tables[id] = {mode:"source", dom:2, c:0, rows:null};
+  return S.tables[id];
+}
+
+function loadG3(){
+  S.nodes = [ {id:1,x:270,y:200}, {id:2,x:430,y:200}, {id:3,x:350,y:80} ];
+  S.edges = [[1,2],[3,1],[3,2]];
+  S.tables = { 1:{mode:"copy",dom:2,c:0,rows:null},
+               2:{mode:"sump",dom:2,c:0,rows:null},
+               3:{mode:"source",dom:2,c:0,rows:null} };
+  S.U = {1:0, 2:0, 3:1};
+  S.ops = [{kind:"randomize",node:1},{kind:"measure",node:1},{kind:"measure",node:2}];
+  S.bd = {R:2, X:[1], Z:[]};
+  S.sel = 1; S.cur = 0;
+}
+
+// X1 <- U -> X2 -> Y, plus X1 -> Y.  One at a time, X1 is not identified:
+// the path X1 <- U -> X2 -> Y is a live back door.  Jointly it is, because
+// intervening on X2 cuts that path at X2.  This is the graph where the two
+// criteria disagree (BackdoorSet.backdoor_set_not_each).
+function loadTandem(){
+  S.nodes = [ {id:4,x:280,y:60}, {id:1,x:150,y:190}, {id:2,x:410,y:190},
+              {id:3,x:280,y:285} ];
+  S.edges = [[4,1],[4,2],[2,3],[1,3]];
+  S.tables = {}; for(const n of S.nodes)
+    S.tables[n.id] = {mode:(n.id===4)?"source":"sump", dom:2, c:0, rows:null};
+  S.U = {1:0,2:0,3:0,4:1};
+  S.ops = [{kind:"randomize",node:1},{kind:"randomize",node:2},
+           {kind:"measure",node:1},{kind:"measure",node:2},{kind:"measure",node:3}];
+  S.bd = {R:3, X:[1,2], Z:[]};
+  S.sel = null; S.cur = 0;
+}
+
+// X1,X2 -> R, each confounded; plus a mediator and a collider, so the check
+// has to distinguish a back-door path from a directed one and from a path
+// blocked at a collider.  4 -> X1 and 5 -> X2 are the two confounding arrows.
+function loadConfounded(){
+  S.nodes = [ {id:4,x:80,y:60},  {id:1,x:80,y:210},  {id:6,x:210,y:285},
+              {id:3,x:350,y:210},{id:5,x:480,y:60},  {id:2,x:480,y:210},
+              {id:7,x:250,y:90} ];
+  S.edges = [[1,3],[2,3],[4,1],[4,3],[5,2],[5,3],[1,6],[6,3],[1,7],[3,7]];
+  S.tables = {}; for(const n of S.nodes)
+    S.tables[n.id] = {mode:(n.id===4||n.id===5)?"source":"sump", dom:2, c:0, rows:null};
+  S.U = {1:0,2:0,3:0,4:1,5:1,6:0,7:0};
+  S.ops = [{kind:"randomize",node:1},{kind:"randomize",node:2},
+           {kind:"measure",node:1},{kind:"measure",node:2},{kind:"measure",node:3}];
+  S.bd = {R:3, X:[1,2], Z:[]};
+  S.sel = null; S.cur = 0;
+}
+
+// ---------------------------------------------- F tables (data, not semantics)
+// These helpers only ENUMERATE rows. The rows are interpreted by Rocq's
+// lookup_frow, so the meaning of a mechanism still lives in Demo.v.
+function combos(doms){
+  let out=[[]];
+  for(const d of doms){ const nx=[]; for(const p of out) for(let v=0;v<d;v++) nx.push(p.concat([v])); out=nx; }
+  return out;
+}
+function genRows(id){
+  const t=tbl(id), ps=parentsOf[id]||[], d=Math.max(1,t.dom);
+  if(t.mode==="custom") return t.rows||[];
+  const pdoms = ps.map(p=> Math.max(1, tbl(p).dom));
+  const total = d * pdoms.reduce((a,b)=>a*b,1);
+  if(total>4096) return [];
+  const rows=[];
+  for(let u=0;u<d;u++) for(const pv of combos(pdoms)){
+    let out;
+    if(t.mode==="source") out = u;
+    else if(t.mode==="copy") out = pv.length? pv[0] : u;
+    else if(t.mode==="sumu") out = (u + pv.reduce((a,b)=>a+b,0)) % d;
+    else if(t.mode==="sump") out = pv.reduce((a,b)=>a+b,0) % d;
+    else out = t.c;
+    rows.push({u, parents:pv, out});
+  }
+  return rows;
+}
+
+// ------------------------------------------------------------------- engine
+function payload(){
+  const V=S.nodes.map(n=>n.id);
+  return {
+    V, E:S.edges.map(e=>[e[0],e[1]]),
+    tables: V.map(id=>({node:id, rows:genRows(id), dflt: tbl(id).mode==="const"? tbl(id).c : 0})),
+    dflt:{rows:[],dflt:0},
+    U: V.map(id=>[id, S.U[id]|0]),
+    ops: S.ops.map(o=>({kind:o.kind,node:o.node,value:o.value|0})),
+    unmeasurable: V.filter(id=>node(id).unm)
+  };
+}
+function refreshParents(){
+  const V=S.nodes.map(n=>n.id);
+  parentsOf={};
+  if(!V.length) return;
+  for(const [n,ps] of RocqDemo.parents({V,E:S.edges.map(e=>[e[0],e[1]])})) parentsOf[n]=ps;
+}
+
+// -------------------------------------------------------------------- render
+const svg=document.getElementById("svg");
+const NS="http://www.w3.org/2000/svg";
+function el(t,a){ const e=document.createElementNS(NS,t);
+  for(const k in a) e.setAttribute(k,a[k]); return e; }
+
+function pinnedAt(step){                 // nodes whose mechanism was replaced
+  const set=new Set();
+  for(let i=1;i<=step;i++){ const o=S.ops[i-1]; if(!o) continue;
+    if(o.kind==="intervene"||o.kind==="randomize") set.add(o.node); }
+  return set;
+}
+
+let out=null;
+function render(){
+  refreshParents();
+  try{ out = S.nodes.length? RocqDemo.run(payload()) : null; }
+  catch(err){ out=null; console.error(err); }
+
+  // banner + status
+  const ban=document.getElementById("banner"), st=document.getElementById("status");
+  ban.innerHTML="";
+  if(out){
+    const bad=[];
+    if(!out.wf) bad.push("G_well_formed = false");
+    if(!out.acyclic) bad.push("contains_cycle = true");
+    if(bad.length){
+      ban.innerHTML='<div class="banner"><b>'+bad.join(" &middot; ")+'</b><br>'+
+        'eval is only the solver’s answer on a well-formed acyclic graph '+
+        '(Main.eval_find_value). Outside that the 0 default is reachable and the '+
+        'numbers below mean nothing.</div>';
+    }
+    st.innerHTML = (out.wf?'<span class="ok">wf</span>':'<span class="bad">not wf</span>')+
+      " &middot; "+(out.acyclic?'<span class="ok">acyclic</span>':'<span class="bad">cyclic</span>')+
+      " &middot; topo "+(out.topo? "["+out.topo.join(" ")+"]" : "none")+
+      '<span id="cutnote"></span>';
+  } else st.textContent="";
+
+  const maxStep = out? out.steps.length-1 : 0;
+  if(S.cur>maxStep) S.cur=maxStep;
+  const cs=document.getElementById("cursor");
+  cs.max=maxStep; cs.value=S.cur;
+  document.getElementById("prev").disabled = S.cur<=0;
+  document.getElementById("next").disabled = S.cur>=maxStep;
+  const step = out? out.steps[S.cur] : null;
+  document.getElementById("curlabel").textContent =
+    out? (S.cur===0? "before any operation" : "after step "+S.cur+" of "+maxStep) : "";
+
+  // ---- graph
+  svg.innerHTML="";
+  const defs=el("defs"); const mk=el("marker",{id:"ar",viewBox:"0 0 10 10",
+    refX:"9",refY:"5",markerWidth:"7",markerHeight:"7",orient:"auto-start-reverse"});
+  mk.appendChild(el("path",{d:"M0,0 L10,5 L0,10 z",fill:"var(--dim)"}));
+  defs.appendChild(mk);
+  const mkc=el("marker",{id:"arcut",viewBox:"0 0 10 10",refX:"9",refY:"5",
+    markerWidth:"7",markerHeight:"7",orient:"auto-start-reverse"});
+  mkc.appendChild(el("path",{d:"M0,0 L10,5 L0,10 z",fill:"var(--line)"}));
+  defs.appendChild(mkc); svg.appendChild(defs);
+  const R=21, vals = step? Object.fromEntries(step.values) : {};
+  const pinned = pinnedAt(S.cur);
+  // the edges the STATE still has.  A surgery cuts the target loose from its
+  // parents (cut_aug), so this shrinks as the protocol runs; an edge the
+  // initial graph had but the state no longer does is drawn as cut.
+  const live = step && step.dag ? new Set(step.dag.E.map(e=>e[0]+">"+e[1])) : null;
+  let ncut=0;
+  for(const [a,b] of S.edges){
+    const A=node(a),B=node(b); if(!A||!B) continue;
+    const cut = live && !live.has(a+">"+b); if(cut) ncut++;
+    const dx=B.x-A.x, dy=B.y-A.y, L=Math.hypot(dx,dy)||1;
+    const g=el("line",{x1:A.x+dx/L*R, y1:A.y+dy/L*R,
+      x2:B.x-dx/L*(R+7), y2:B.y-dy/L*(R+7),
+      "marker-end":cut?"url(#arcut)":"url(#ar)", class:"eg"+(cut?" cut":"")});
+    g.onclick=ev=>{ ev.stopPropagation();
+      S.edges=S.edges.filter(e=>!(e[0]===a&&e[1]===b)); render(); };
+    svg.appendChild(g);
+  }
+  for(const n of S.nodes){
+    const cls="nd"+(S.sel===n.id?" sel":"")+(pinned.has(n.id)?" pin":"")+(n.unm?" unm":"");
+    const g=el("g",{class:cls});
+    g.appendChild(el("circle",{cx:n.x,cy:n.y,r:R}));
+    const t=el("text",{x:n.x,y:n.y-1,class:"id"}); t.textContent=n.id; g.appendChild(t);
+    if(step){ const v=el("text",{x:n.x,y:n.y+13,class:"vl"});
+      v.textContent=vals[n.id]; g.appendChild(v); }
+    g.onpointerdown=ev=>startDrag(ev,n);
+    svg.appendChild(g);
+  }
+  svg.onclick=ev=>{ if(ev.target===svg){ S.sel=null; renderPanels(); render(); } };
+  const cn=document.getElementById("cutnote");
+  if(cn) cn.innerHTML = ncut
+    ? ' &middot; <span style="color:var(--pin)">'+ncut+' edge'+(ncut>1?'s':'')+' cut by surgery</span>'
+    : '';
+
+  // ---- values / log
+  const vb=document.getElementById("values"), lb=document.getElementById("logtbl");
+  vb.innerHTML=""; lb.innerHTML="";
+  if(step){
+    const prev = S.cur>0? Object.fromEntries(out.steps[S.cur-1].values) : null;
+    for(const [n,v] of step.values){
+      const tr=document.createElement("tr");
+      const changed = prev && prev[n]!==v;
+      tr.innerHTML='<td class="mono">'+n+(node(n)&&node(n).unm?' <span class="tag">unmeas</span>':'')+
+        '</td><td class="mono">'+(changed?'<span class="chg">'+v+'</span>':v)+'</td>';
+      vb.appendChild(tr);
+    }
+    if(!step.log.length) lb.innerHTML='<tr><td colspan="2" class="dim">empty</td></tr>';
+    for(const [n,v] of step.log){
+      const tr=document.createElement("tr");
+      tr.innerHTML='<td class="mono">'+n+'</td><td class="mono">'+v+'</td>';
+      lb.appendChild(tr);
+    }
+  }
+
+  // ---- protocol list
+  const ol=document.getElementById("oplist"); ol.innerHTML="";
+  S.ops.forEach((o,i)=>{
+    const li=document.createElement("li");
+    const runnable = out? out.steps[i+1].runnable : true;
+    li.className=(S.cur===i+1?"cur ":"")+(runnable?"":"norun");
+    const name=o.kind==="intervene"? "Intervene "+o.node+" := "+(o.value|0)
+             : (o.kind==="randomize"?"Randomize ":"Measure ")+o.node;
+    const dm=Math.max(1,tbl(o.node).dom);
+    const oorv = o.kind==="intervene" && ((o.value|0)<0 || (o.value|0)>=dm);
+    li.innerHTML='<span class="mono" style="flex:1">'+name+'</span>'+
+      (oorv?'<span class="tag" style="color:var(--warn)">outside 0\u2026'+(dm-1)+'</span>':'')+
+      (runnable?'':'<span class="tag" style="color:var(--warn)">wf_operation false</span>');
+    const jump=document.createElement("button"); jump.className="mini"; jump.textContent="view";
+    jump.onclick=()=>{ S.cur=i+1; render(); };
+    const up=document.createElement("button"); up.className="mini"; up.textContent="↑";
+    up.disabled=i===0;
+    up.onclick=()=>{ const t=S.ops[i-1]; S.ops[i-1]=S.ops[i]; S.ops[i]=t; render(); };
+    const rm=document.createElement("button"); rm.className="mini"; rm.textContent="×";
+    rm.onclick=()=>{ S.ops.splice(i,1); render(); };
+    li.append(jump,up,rm); ol.appendChild(li);
+  });
+  if(!S.ops.length) ol.innerHTML='<li class="dim">No operations. The trace shows only the initial state.</li>';
+  const bad = out? out.steps.some(s=>!s.runnable) : false;
+  document.getElementById("ophint").innerHTML = bad
+    ? 'An operation is rejected by <code>Main.wf_operation</code>. The runner still '+
+      'computes — <code>apply_op_total</code> is total — but the development’s '+
+      'theorems do not apply to this protocol.'
+    : 'A surgery rewrites <b>G and F together</b> \u2014 cut edges are drawn dashed. '+
+      'The mechanism half commutes on distinct nodes (<code>do_graphfun_comm</code>); '+
+      'the graph half is edge deletion, which commutes too but is not yet proved here. '+
+      '<code>Measure</code> remains the only op that can tell two orderings apart.';
+
+  renderRocq();
+  renderBackdoor(step);
+  renderPanels();              // safe: renderPanels only attaches handlers
+}
+
+function renderPanels(){
+  refreshParents();            // parents come from Rocq, never from page state
+  // node panel
+  const p=document.getElementById("nodepanel");
+  if(S.sel===null || !node(S.sel)){ p.innerHTML='<span class="dim">Select a node in the graph.</span>'; }
+  else{
+    const n=node(S.sel), t=tbl(n.id), ps=parentsOf[n.id]||[];
+    p.innerHTML=
+      '<div class="row"><b class="mono">node '+n.id+'</b>'+
+        '<span class="dim">parents <span class="mono">['+ps.join(" ")+']</span></span></div>'+
+      '<div class="row">domain size <input type="number" id="nd-dom" min="1" max="12" value="'+t.dom+'">'+
+        '<label class="dim"><input type="checkbox" id="nd-unm" '+(n.unm?"checked":"")+'> unmeasurable</label>'+
+        '<button class="mini" id="nd-del">delete node</button></div>'+
+      '<div class="row">mechanism <select id="nd-mode">'+
+        MODES.map(m=>'<option value="'+m[0]+'"'+(t.mode===m[0]?" selected":"")+'>'+m[1]+'</option>').join("")+
+        '</select>'+(t.mode==="const"?' <input type="number" id="nd-c" value="'+t.c+'" min="0">':'')+'</div>'+
+      '<div class="hint">Rows below are the table handed to <code>graphfun_of_tables</code>; '+
+        'Rocq’s <code>lookup_frow</code> reads them. Parent values are in '+
+        '<code>find_parents</code> order.</div>'+
+      '<div class="scroll" style="margin-top:7px"><table><thead><tr><th>u</th>'+
+        '<th>parents</th><th>&rarr;</th></tr></thead><tbody id="nd-rows"></tbody></table></div>';
+    const rows=genRows(n.id), body=p.querySelector("#nd-rows");
+    if(!rows.length) body.innerHTML='<tr><td colspan="3" class="dim">no rows (too large, or custom and empty) &mdash; every input falls through to the default</td></tr>';
+    for(const r of rows.slice(0,64)){
+      const tr=document.createElement("tr");
+      tr.innerHTML='<td class="mono">'+r.u+'</td><td class="mono">['+r.parents.join(" ")+
+        ']</td><td class="mono">'+r.out+'</td>';
+      body.appendChild(tr);
+    }
+    if(rows.length>64){ const tr=document.createElement("tr");
+      tr.innerHTML='<td colspan="3" class="dim">'+(rows.length-64)+' more rows</td>';
+      body.appendChild(tr); }
+    p.querySelector("#nd-dom").onchange=e=>{ t.dom=Math.max(1,+e.target.value|0); renderPanels(); render(); };
+    p.querySelector("#nd-unm").onchange=e=>{ n.unm=e.target.checked; renderPanels(); render(); };
+    p.querySelector("#nd-mode").onchange=e=>{ t.mode=e.target.value; renderPanels(); render(); };
+    const c=p.querySelector("#nd-c"); if(c) c.onchange=e=>{ t.c=+e.target.value|0; renderPanels(); render(); };
+    p.querySelector("#nd-del").onclick=()=>{
+      S.nodes=S.nodes.filter(m=>m.id!==n.id);
+      S.edges=S.edges.filter(e=>e[0]!==n.id&&e[1]!==n.id);
+      S.ops=S.ops.filter(o=>o.node!==n.id);
+      delete S.tables[n.id]; delete S.U[n.id]; S.sel=null; renderPanels(); render(); };
+  }
+  // U panel.  The noise space IS the value space, so a draw has to lie in
+  // the node's own domain.  Out of range is not an error in Rocq -- no table
+  // row matches and lookup_frow returns the default -- so the page has to be
+  // the thing that says so.
+  const up=document.getElementById("upanel");
+  up.innerHTML = S.nodes.length? "" : '<span class="dim">No nodes.</span>';
+  const oor=[];
+  for(const n of S.nodes){
+    const t=tbl(n.id), dom=Math.max(1,t.dom), v=S.U[n.id]|0;
+    const bad = v<0 || v>=dom;
+    if(bad) oor.push([n.id, v, dom, t.mode==="const"? t.c : 0]);
+    const d=document.createElement("div"); d.className="row";
+    d.innerHTML='<span class="mono" style="min-width:52px">U('+n.id+')</span>';
+    const i=document.createElement("input"); i.type="number"; i.min=0; i.max=dom-1;
+    i.value=v; if(bad) i.className="badin";
+    i.onchange=e=>{ S.U[n.id]=+e.target.value|0; render(); };
+    d.appendChild(i);
+    d.insertAdjacentHTML("beforeend",
+      '<span class="dim" style="font-size:11px">0\u2026'+(dom-1)+'</span>');
+    up.appendChild(d);
+  }
+  for(const [id,v,dom,fall] of oor){
+    const w=document.createElement("div"); w.className="note";
+    w.innerHTML='<b>U('+id+') = '+v+'</b> is outside node '+id+'\u2019s domain '+
+      '0\u2026'+(dom-1)+'. No row of its table matches, so <code>lookup_frow</code> '+
+      'returns the default (<b>'+fall+'</b>) \u2014 a real-looking number for an '+
+      'input nothing defines.';
+    up.appendChild(w);
+  }
+  // rebuild the operation node dropdown
+  const sel=document.getElementById("opnode");
+  const keep=sel.value;
+  sel.innerHTML=S.nodes.map(n=>'<option value="'+n.id+'">node '+n.id+'</option>').join("");
+  if(keep) sel.value=keep;
+}
+
+function renderBackdoor(step){
+  const ids=S.nodes.map(n=>n.id);
+  if(S.bd.R!==null && !ids.includes(S.bd.R)) S.bd.R=null;
+  S.bd.X=S.bd.X.filter(x=>ids.includes(x));
+  S.bd.Z=S.bd.Z.filter(z=>ids.includes(z));
+
+  const rs=document.getElementById("bdr");
+  rs.innerHTML='<option value="">\u2014</option>'+
+    ids.map(i=>'<option value="'+i+'"'+(S.bd.R===i?' selected':'')+'>'+i+'</option>').join("");
+  rs.onchange=e=>{ S.bd.R = e.target.value===""? null : +e.target.value; render(); };
+
+  const boxes=(host,key)=>{ host.innerHTML="";
+    for(const i of ids){
+      const l=document.createElement("label");
+      l.className="tag"; l.style.cursor="pointer";
+      const c=document.createElement("input"); c.type="checkbox";
+      c.checked=S.bd[key].includes(i); c.style.marginRight="3px";
+      c.onchange=()=>{ S.bd[key]= c.checked? S.bd[key].concat([i])
+                                           : S.bd[key].filter(v=>v!==i); render(); };
+      l.appendChild(c); l.appendChild(document.createTextNode(i)); host.appendChild(l);
+    }};
+  boxes(document.getElementById("bdx"),"X");
+  boxes(document.getElementById("bdz"),"Z");
+
+  const o=document.getElementById("bdout");
+  if(S.bd.R===null || !S.bd.X.length){
+    o.innerHTML='<span class="dim">Pick a response and at least one treatment.</span>'; return; }
+
+  // ask it of the graph the protocol has REACHED, not the one that was drawn
+  const E = step && step.dag ? step.dag.E : S.edges.map(e=>[e[0],e[1]]);
+  const q = {V:ids, E, X:S.bd.X, R:S.bd.R, Z:S.bd.Z};
+  const rows = RocqDemo.backdoor(q), all = RocqDemo.backdoorEach(q),
+        joint = RocqDemo.backdoorSet(q);
+
+  let h='<table><thead><tr><th>treatment</th><th>back door closed</th></tr></thead><tbody>';
+  for(const [t,ok] of rows)
+    h+='<tr><td class="mono">'+t+' \u2192 '+S.bd.R+'</td><td class="mono '+(ok?'ok':'bad')+'">'+
+       (ok?'\u2713 true':'\u2717 false')+'</td></tr>';
+  const mark=b=>'<span class="mono '+(b?'ok':'bad')+'">'+(b?'\u2713 true':'\u2717 false')+'</span>';
+  h+='</tbody></table>'+
+     '<div class="row" style="margin-top:8px"><b style="min-width:200px">one at a time '+
+     '<span class="dim">(conjunction)</span></b>'+mark(all)+'</div>'+
+     '<div class="row"><b style="min-width:200px">joint <span class="dim">'+
+     '(set criterion)</span></b>'+mark(joint)+'</div>';
+  if(all!==joint)
+    h+='<div class="note" style="color:var(--pin)">The two disagree. Deleting the '+
+       'arrows out of <i>every</i> treatment cuts a path that survives when you '+
+       'remove one treatment\u2019s arrows at a time, so the joint criterion accepts '+
+       'a design the one-at-a-time check refuses '+
+       '(<code>BackdoorSet.backdoor_set_not_each</code>).</div>';
+
+  // hypotheses of backdoor_correspondence
+  const bad=[];
+  if(S.bd.X.includes(S.bd.R)) bad.push("R is also listed as a treatment (needs T \u2260 R)");
+  if(S.bd.Z.includes(S.bd.R)) bad.push("R \u2208 Z");
+  for(const x of S.bd.X) if(S.bd.Z.includes(x)) bad.push("treatment "+x+" \u2208 Z");
+  if(bad.length) h+='<div class="note">'+bad.join("; ")+
+    ' \u2014 <code>syntactic_backdoor</code> still returns a boolean, but '+
+    '<code>backdoor_correspondence</code> does not apply, so it means nothing semantically.</div>';
+
+  h+='<div class="hint">Checked against the graph at this step, so stepping the '+
+     'protocol shows surgery closing paths. The joint row is '+
+     '<code>syntactic_backdoor_set</code>; it agrees with the single-node check on '+
+     'one treatment (<code>syntactic_backdoor_set_single</code>) and is strictly '+
+     'weaker on more. Neither has a correspondence theorem for vectors yet, so the '+
+     'joint row is a decidable check, not a proved criterion.</div>';
+  o.innerHTML=h;
+}
+
+function renderRocq(){
+  const p=payload();
+  const lst=a=>"["+a.join("; ")+"]";
+  const ft=t=>"{| ft_rows := "+lst(t.rows.map(r=>"(("+r.u+", "+lst(r.parents)+"), "+r.out+")"))+
+             "; ft_dflt := "+t.dflt+" |}";
+  const txt =
+    "From Stdlib Require Import List.\nFrom Experiment Require Import Main Demo.\n"+
+    "Import ListNotations.\n\n"+
+    "Compute run_demo\n  "+lst(p.V)+"\n  "+lst(p.E.map(e=>"("+e[0]+", "+e[1]+")"))+"\n  "+
+    lst(p.tables.map(t=>"("+t.node+", "+ft(t)+")"))+"\n  "+
+    "{| ft_rows := []; ft_dflt := 0 |}\n  "+
+    lst(p.U.map(u=>"("+u[0]+", "+u[1]+")"))+"\n  "+
+    lst(p.unmeasurable)+"\n  "+
+    lst(p.ops.map(o=> o.kind==="intervene"? "Intervene "+o.node+" "+o.value
+                   : o.kind==="randomize"? "Randomize "+o.node : "Measure "+o.node))+".\n";
+  document.getElementById("rocq").textContent=txt;
+}
+
+// ---------------------------------------------------------------- interaction
+let drag=null;
+function startDrag(ev,n){
+  ev.stopPropagation(); ev.preventDefault();
+  const pt=loc(ev);
+  drag={n, dx:pt.x-n.x, dy:pt.y-n.y, moved:false};
+  svg.setPointerCapture(ev.pointerId);
+}
+function loc(ev){
+  const r=svg.getBoundingClientRect();
+  const vb=svg.viewBox.baseVal;
+  return { x:(ev.clientX-r.left)/r.width*vb.width, y:(ev.clientY-r.top)/r.height*vb.height };
+}
+svg.addEventListener("pointermove",ev=>{
+  if(!drag) return;
+  const p=loc(ev); drag.n.x=p.x-drag.dx; drag.n.y=p.y-drag.dy; drag.moved=true; render();
+});
+svg.addEventListener("pointerup",ev=>{
+  if(!drag) return;
+  const n=drag.n, moved=drag.moved; drag=null;
+  if(moved) return;
+  if(S.sel===null || S.sel===n.id){ S.sel = S.sel===n.id? null : n.id; }
+  else {
+    const a=S.sel, b=n.id;
+    if(!S.edges.some(e=>e[0]===a&&e[1]===b)) S.edges.push([a,b]);
+    S.sel=null;
+  }
+  renderPanels(); render();
+});
+
+document.getElementById("addnode").onclick=()=>{
+  const id=nextId();
+  S.nodes.push({id, x:70+((S.nodes.length*97)%430), y:60+((S.nodes.length*71)%210)});
+  S.U[id]=0; S.sel=id; renderPanels(); render();
+};
+document.getElementById("clear").onclick=()=>{
+  S={nodes:[],edges:[],tables:{},U:{},ops:[],sel:null,cur:0,bd:{R:null,X:[],Z:[]}};
+  renderPanels(); render();
+};
+document.getElementById("preset3").onclick=()=>{ loadG3(); render(); };
+document.getElementById("presetC").onclick=()=>{ loadConfounded(); render(); };
+document.getElementById("presetT").onclick=()=>{ loadTandem(); render(); };
+document.getElementById("opkind").onchange=e=>{
+  document.getElementById("opvalwrap").style.display = e.target.value==="intervene"? "":"none";
+};
+document.getElementById("addop").onclick=()=>{
+  const k=document.getElementById("opkind").value;
+  const n=+document.getElementById("opnode").value;
+  if(!n) return;
+  const o={kind:k,node:n};
+  if(k==="intervene") o.value=+document.getElementById("opval").value|0;
+  S.ops.push(o); S.cur=S.ops.length; render();
+};
+document.getElementById("clearops").onclick=()=>{ S.ops=[]; S.cur=0; render(); };
+document.getElementById("prev").onclick=()=>{ S.cur=Math.max(0,S.cur-1); render(); };
+document.getElementById("next").onclick=()=>{ S.cur=S.cur+1; render(); };
+document.getElementById("cursor").oninput=e=>{ S.cur=+e.target.value; render(); };
+document.getElementById("copy").onclick=async()=>{
+  try{ await navigator.clipboard.writeText(document.getElementById("rocq").textContent);
+       const b=document.getElementById("copy"); b.textContent="Copied"; b.classList.add("on");
+       setTimeout(()=>{b.textContent="Copy";b.classList.remove("on");},1100);
+  }catch(e){}
+};
+
+loadG3(); render();
+</script>
+</body>
+</html>

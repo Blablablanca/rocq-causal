@@ -282,19 +282,116 @@ Proof.
   - lia.
 Qed.
 
-Corollary randomize_then_measure : forall (G0 : graph) (U : assignments nat)
-    (st st' : unit_state) (n w : node) (v : nat),
-  G_well_formed G0 = true ->
-  contains_cycle G0 = false ->
-  node_in_graph n G0 = true ->
-  is_assignment_for U (nodes_in_graph G0) = true ->
-  node_in_graph w G0 = true ->
-  apply_op G0 ((n, v) :: U) st (Randomize n) = Some st' ->
-  find_value G0 (cur_fun st') w ((n, v) :: U) [] = semantic_do n v G0 (cur_fun st) w U.
+Lemma filter_idem : forall (A : Type) (p : A -> bool) (l : list A),
+  filter p (filter p l) = filter p l.
 Proof.
-  intros G0 U st st' n w v Hwf Hcyc Hn HU Hw Hop.
-  simpl in Hop. inversion Hop. subst st'. simpl.
-  apply randomize_semantic_do; auto.
+  intros A p l. induction l as [| x l' IH]; [reflexivity |].
+  simpl. destruct (p x) eqn:Hx.
+  - simpl. rewrite Hx, IH. reflexivity.
+  - exact IH.
+Qed.
+
+(* Cutting the same node twice is cutting it once. *)
+Lemma do_idem : forall (n : node) (G : graph), do n (do n G) = do n G.
+Proof.
+  intros n [V E]. unfold do, remove_edges_into. f_equal. apply filter_idem.
+Qed.
+
+(* THE SURGERY-INVARIANCE FACT.  Solving the randomized model on the node's
+   ALREADY-CUT graph gives the same value as solving it on the uncut one, so
+   it is sound for [Measure] to read the state's own graph -- which, after a
+   [Randomize], is the cut one.  This is what makes the merged semantics
+   (one step rewriting the graph and the mechanisms together) agree with
+   every value-level theorem proved before the merge.
+
+   No new induction: it is [randomize_semantic_do] instantiated at [do n G],
+   closed by [do_idem]. *)
+Lemma randomize_semantic_do_cut : forall (G : graph) (g : @graphfun nat)
+    (n w : node) (v : nat) (U : assignments nat),
+  G_well_formed G = true ->
+  contains_cycle G = false ->
+  node_in_graph n G = true ->
+  is_assignment_for U (nodes_in_graph G) = true ->
+  node_in_graph w G = true ->
+  find_value (do n G) (randomize_graphfun n g) w ((n, v) :: U) []
+  = semantic_do n v G g w U.
+Proof.
+  intros G g n w v U Hwf Hcyc Hn HU Hw.
+  rewrite (randomize_semantic_do (do n G) g n w v U).
+  - unfold semantic_do. rewrite do_idem. reflexivity.
+  - apply G_well_formed_do. exact Hwf.
+  - apply contains_cycle_do; [exact Hwf | exact Hcyc].
+  - apply do_preserves_nodes. exact Hn.
+  - destruct G as [V E]. exact HU.
+  - apply do_preserves_nodes. exact Hw.
+Qed.
+
+(* The three hypotheses every value-level lemma carries SURVIVE a cut, so
+   they can travel along a whole protocol. *)
+Lemma G_well_formed_cut_aug : forall (n : node) (ag : aug_graph),
+  G_well_formed (dag ag) = true -> G_well_formed (dag (cut_aug n ag)) = true.
+Proof.
+  intros n ag H. unfold cut_aug. cbn [dag].
+  rewrite <- do_remove_incoming. apply G_well_formed_do. exact H.
+Qed.
+
+Lemma contains_cycle_cut_aug : forall (n : node) (ag : aug_graph),
+  G_well_formed (dag ag) = true -> contains_cycle (dag ag) = false ->
+  contains_cycle (dag (cut_aug n ag)) = false.
+Proof.
+  intros n ag Hwf Hcyc. unfold cut_aug. cbn [dag].
+  rewrite <- do_remove_incoming. apply contains_cycle_do; assumption.
+Qed.
+
+(* The whole-run counterpart of [Main.apply_op_total_correct]: the partial
+   runner and the total one agree on a whole protocol.  It lives here rather
+   than in Main.v precisely because it needs the preservation facts above. *)
+Lemma run_unit_total_correct : forall (p : operations) (U : raw_context)
+    (st : unit_state),
+  G_well_formed (dag (cur_graph st)) = true ->
+  contains_cycle (dag (cur_graph st)) = false ->
+  is_assignment_for U (nodes_in_graph (dag (cur_graph st))) = true ->
+  Forall (wf_operation (cur_graph st)) p ->
+  run_unit U st p = Some (run_unit_total U st p).
+Proof.
+  induction p as [| op p' IH]; intros U st Hwf Hcyc HU Hops.
+  - reflexivity.
+  - inversion Hops as [| op0 p0 Hop Hp']; subst.
+    simpl. rewrite (apply_op_total_correct U st op Hwf Hcyc HU Hop).
+    destruct op as [n v | n | n]; cbn [apply_op_total cur_graph].
+    + apply IH.
+      * apply G_well_formed_cut_aug. exact Hwf.
+      * apply contains_cycle_cut_aug; assumption.
+      * cbn [cur_graph]. rewrite nodes_in_graph_cut_aug. exact HU.
+      * eapply Forall_impl; [| exact Hp'].
+        intros a Ha. apply wf_operation_cut_aug. exact Ha.
+    + apply IH.
+      * apply G_well_formed_cut_aug. exact Hwf.
+      * apply contains_cycle_cut_aug; assumption.
+      * cbn [cur_graph]. rewrite nodes_in_graph_cut_aug. exact HU.
+      * eapply Forall_impl; [| exact Hp'].
+        intros a Ha. apply wf_operation_cut_aug. exact Ha.
+    + apply IH; assumption.
+Qed.
+
+(* [Randomize n] then read: the state's own graph is now cut, and reading
+   [w] off it is still the do-semantics at the drawn value. *)
+Corollary randomize_then_measure : forall (U : assignments nat)
+    (st st' : unit_state) (n w : node) (v : nat),
+  G_well_formed (dag (cur_graph st)) = true ->
+  contains_cycle (dag (cur_graph st)) = false ->
+  node_in_graph n (dag (cur_graph st)) = true ->
+  is_assignment_for U (nodes_in_graph (dag (cur_graph st))) = true ->
+  node_in_graph w (dag (cur_graph st)) = true ->
+  apply_op ((n, v) :: U) st (Randomize n) = Some st' ->
+  find_value (dag (cur_graph st')) (cur_fun st') w ((n, v) :: U) []
+  = semantic_do n v (dag (cur_graph st)) (cur_fun st) w U.
+Proof.
+  intros U st st' n w v Hwf Hcyc Hn HU Hw Hop.
+  simpl in Hop. inversion Hop. subst st'.
+  cbn [cur_graph cur_fun]. unfold cut_aug. cbn [dag label_of].
+  rewrite <- do_remove_incoming.
+  apply randomize_semantic_do_cut; assumption.
 Qed.
 
 (* three-node example *)
@@ -588,24 +685,83 @@ Proof.
 Qed.
 
 (* =====================================================================
+   Surgery invariance for the MERGED semantics
+
+   [Measure] reads the state's OWN graph, which after a [Randomize a] is the
+   cut one; the typed layer's [solve_rand] reads the original.  They agree,
+   because the randomized mechanism ignores its parent list either way -- so
+   merging the graph into the runner changes no logged value, and every
+   value-level theorem proved before the merge still holds.
+
+   No new induction.  Both sides are routed through [semantic_do] at the
+   value a's own slot carries: [find_value_cons_redundant] supplies that
+   value, [randomize_semantic_do] handles the uncut side and
+   [randomize_semantic_do_cut] the cut one.
+   ===================================================================== *)
+
+Lemma eval_cut_randomize : forall (G : graph) (g : @graphfun nat)
+    (a n : node) (U : raw_context),
+  G_well_formed G = true ->
+  contains_cycle G = false ->
+  node_in_graph a G = true ->
+  is_assignment_for U (nodes_in_graph G) = true ->
+  node_in_graph n G = true ->
+  eval (remove_incoming a G) (randomize_graphfun a g) n U
+  = eval G (randomize_graphfun a g) n U.
+Proof.
+  intros G g a n U Hwf Hcyc Ha HU Hn.
+  (* a is in the graph, so the complete context assigns it something *)
+  assert (HIn : In a (nodes_in_graph G)).
+  { apply member_In_equiv. destruct G as [V E]. exact Ha. }
+  assert (Hass : is_assigned U a = true).
+  { apply (forallb_true node (fun x => is_assigned U x) a (nodes_in_graph G) HIn).
+    exact HU. }
+  destruct (get_assigned_value U a) as [v|] eqn:Hv.
+  2: { exfalso. rewrite (proj2 (assigned_is_false nat U a) Hv) in Hass.
+       discriminate Hass. }
+  unfold eval. rewrite <- do_remove_incoming.
+  rewrite <- (find_value_cons_redundant G (randomize_graphfun a g) n a v U nil Hv).
+  rewrite <- (find_value_cons_redundant (do a G) (randomize_graphfun a g) n a v U nil Hv).
+  rewrite (randomize_semantic_do G g a n v U Hwf Hcyc Ha HU Hn).
+  rewrite (randomize_semantic_do_cut G g a n v U Hwf Hcyc Ha HU Hn).
+  reflexivity.
+Qed.
+
+(* the same fact at the state level: a [Randomize a] step's new state reads
+   [n] exactly as the original graph does *)
+Corollary eval_cur_graph_randomize : forall (ag : aug_graph) (g : @graphfun nat)
+    (a n : node) (U : raw_context),
+  G_well_formed (dag ag) = true ->
+  contains_cycle (dag ag) = false ->
+  node_in_graph a (dag ag) = true ->
+  is_assignment_for U (nodes_in_graph (dag ag)) = true ->
+  node_in_graph n (dag ag) = true ->
+  eval (dag (cut_aug a ag)) (randomize_graphfun a g) n U
+  = eval (dag ag) (randomize_graphfun a g) n U.
+Proof.
+  intros ag g a n U Hwf Hcyc Ha HU Hn. unfold cut_aug. cbn [dag].
+  apply eval_cut_randomize; assumption.
+Qed.
+
+(* =====================================================================
    Reading a MANY-COLUMN log
 
-   A [Measure] step leaves [cur_fun] alone and only appends to the log, so
-   a whole run of [Measure]s evaluates every node against the SAME
-   mechanism family and the log it builds is just the list of those
-   values, in program order.  That is [run_measures_log].  Composed with
+   A [Measure] step leaves BOTH components of the state alone -- graph and
+   mechanism family -- and only appends to the log, so a whole run of
+   [Measure]s evaluates every node against the SAME model and the log it
+   builds is just the list of those values, in program order.  That is [run_measures_log].  Composed with
    dsep-core's first-match append lemmas it says what an experimenter's
    table contains, for a measured list of any length.
    ===================================================================== *)
 
-Lemma run_measures_log : forall (G0 : graph) (U : raw_context) (gf : @graphfun nat)
+Lemma run_measures_log : forall (ag : aug_graph) (U : raw_context) (gf : @graphfun nat)
     (L : assignments nat) (ms : nodes),
-  log (run_unit_total G0 U (mk_unit_state gf L) (map Measure ms))
-  = L ++ map (fun m => (m, eval G0 gf m U)) ms.
+  log (run_unit_total U (mk_unit_state ag gf L) (map Measure ms))
+  = L ++ map (fun m => (m, eval (dag ag) gf m U)) ms.
 Proof.
-  intros G0 U gf L ms. revert L. induction ms as [| m ms IH]; intros L.
+  intros ag U gf L ms. revert L. induction ms as [| m ms IH]; intros L.
   - simpl. rewrite app_nil_r. reflexivity.
-  - simpl. rewrite (IH (L ++ [(m, eval G0 gf m U)])).
+  - simpl. rewrite (IH (L ++ [(m, eval (dag ag) gf m U)])).
     rewrite <- app_assoc. reflexivity.
 Qed.
 
@@ -628,13 +784,52 @@ Qed.
 
 (* the two combined, in the shape the typed layer needs: an empty initial
    log, so the whole table is the measured list's values *)
-Corollary log_run_measures : forall (G0 : graph) (U : raw_context)
+Corollary log_run_measures : forall (ag : aug_graph) (U : raw_context)
     (gf : @graphfun nat) (ms : nodes) (n : node),
   In n ms ->
   get_assigned_value
-    (log (run_unit_total G0 U (mk_unit_state gf nil) (map Measure ms))) n
-  = Some (eval G0 gf n U).
+    (log (run_unit_total U (mk_unit_state ag gf nil) (map Measure ms))) n
+  = Some (eval (dag ag) gf n U).
 Proof.
-  intros G0 U gf ms n Hin. rewrite run_measures_log. simpl.
+  intros ag U gf ms n Hin. rewrite run_measures_log. simpl.
   apply get_assigned_value_measures. exact Hin.
+Qed.
+
+(* =====================================================================
+   Surgery cannot carry order
+   ===================================================================== *)
+
+(* [do_graphfun] overrides one node's mechanism and leaves the rest alone, so
+   two overrides on DISTINCT nodes commute.  Nothing causal is involved: it is
+   the ordinary fact that updating a function at two different keys is
+   order-free.  This is why "do(a:=al) then do(b:=be)" and the joint
+   "do(a:=al, b:=be)" denote the same model, and hence why the order of a
+   protocol's interventions is not observable -- only [Measure], which reads
+   [cur_fun] at the moment it runs, can tell two orderings apart.
+
+   Stated pointwise on purpose.  [graphfun] is a function type, so equating two
+   of them outright needs functional extensionality, and this file is
+   axiom-free vanilla Rocq; pointwise agreement is all [find_value] ever uses
+   of a [graphfun]. *)
+Lemma do_graphfun_comm {X : Type} (a b : node) (al be : X)
+    (g : @graphfun X) (w : node) :
+  a <> b ->
+  do_graphfun a al (do_graphfun b be g) w
+  = do_graphfun b be (do_graphfun a al g) w.
+Proof.
+  intros Hab. unfold do_graphfun.
+  destruct (w =? a) eqn:Hwa; destruct (w =? b) eqn:Hwb; try reflexivity.
+  apply Nat.eqb_eq in Hwa. apply Nat.eqb_eq in Hwb.
+  exfalso. apply Hab. rewrite <- Hwa. exact Hwb.
+Qed.
+
+(* the other half: on the SAME node the later override wins, so a repeated
+   intervention collapses to its last write.  Together with
+   [do_graphfun_comm] this says a sequence of interventions is remembered
+   only as an assignment map -- no sequencing survives. *)
+Lemma do_graphfun_last {X : Type} (a : node) (al be : X)
+    (g : @graphfun X) (w : node) :
+  do_graphfun a al (do_graphfun a be g) w = do_graphfun a al g w.
+Proof.
+  unfold do_graphfun. destruct (w =? a) eqn:Hwa; reflexivity.
 Qed.

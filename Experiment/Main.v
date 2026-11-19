@@ -396,63 +396,52 @@ Definition experiment_wf (e : experiment) : Prop :=
 (* ===================================================================== *)
 
 Record unit_state : Type := mk_unit_state {
-  cur_fun : @graphfun nat;
-  log     : assignments nat;
+  cur_graph : aug_graph;
+  cur_fun   : @graphfun nat;
+  log       : assignments nat;
 }.
 
-Definition unit_state_wf (G0 : graph) (st : unit_state) : Prop :=
-  dag_fun_compatible G0 (cur_fun st).
+(* "G and F always align" is an invariant of ONE state, not an agreement
+   between two layers: the mechanism family reads only the parents the
+   state's own graph declares. *)
+Definition unit_state_wf (st : unit_state) : Prop :=
+  dag_fun_compatible (dag (cur_graph st)) (cur_fun st).
+
+(* the structural half of a surgery: cut the target loose from its parents.
+   Labels are untouched, and [remove_incoming] only deletes EDGES, so the
+   node set never changes (D1) -- which is what keeps the typed layer's
+   [Node G] stable across a run. *)
+Definition cut_aug (n : node) (ag : aug_graph) : aug_graph :=
+  mk_aug_graph (remove_incoming n (dag ag)) (label_of ag).
+
+(* the measured footprint is just the log's keys -- no separate field, and
+   no simulation lemma to maintain *)
+Definition measured (st : unit_state) : nodes := map fst (log st).
 
 Definition randomize_graphfun (n : node) (g : @graphfun nat) : @graphfun nat :=
   fun w => if w =? n then f_unobs nat else g w.
 
-Definition apply_op (G0 : graph) (U : raw_context) (st : unit_state) (op : operation)
+(* ONE semantics.  Each surgery rewrites the graph and the mechanism family
+   TOGETHER: [Intervene] and [Randomize] both cut n loose from its parents
+   while replacing f_n by something that ignores them (a constant, resp. n's
+   own exogenous draw).  [Measure] changes neither, yet is the only op that
+   produces data and the only one that READS the model -- so it is the only
+   one that can tell two orderings apart. *)
+Definition apply_op (U : raw_context) (st : unit_state) (op : operation)
     : option unit_state :=
   match op with
   | Intervene n v =>
-      Some (mk_unit_state (do_graphfun n v (cur_fun st)) (log st))
+      Some (mk_unit_state (cut_aug n (cur_graph st))
+                          (do_graphfun n v (cur_fun st)) (log st))
   | Randomize n =>
-      Some (mk_unit_state (randomize_graphfun n (cur_fun st)) (log st))
+      Some (mk_unit_state (cut_aug n (cur_graph st))
+                          (randomize_graphfun n (cur_fun st)) (log st))
   | Measure n =>
-      match find_value G0 (cur_fun st) n U [] with
-      | Some v => Some (mk_unit_state (cur_fun st) (log st ++ [(n, v)]))
+      match find_value (dag (cur_graph st)) (cur_fun st) n U [] with
+      | Some v => Some (mk_unit_state (cur_graph st) (cur_fun st)
+                                      (log st ++ [(n, v)]))
       | None   => None
       end
-  end.
-
-(* --------------------------------------------------------------------- *)
-(* Structural (abstract) counterpart of [apply_op]                        *)
-(* --------------------------------------------------------------------- *)
-
-(* The same three operations read on the OTHER layer.  [apply_op] above
-   rewrites the mechanism F (and emits the log); [abs_apply_op] below rewrites
-   the DAG (and records the measured footprint).  The two layers AGREE
-   structurally: [Intervene] and [Randomize] both cut n loose from its parents
-   (remove_incoming), exactly mirroring the mechanism side where f_n stops
-   reading them (constant resp. exogenous draw).  [Measure] is the odd one
-   out: the only op that changes nothing on either state, yet the only one
-   that produces data. *)
-Record abs_state : Type := mk_abs_state {
-  abs_graph : aug_graph;
-  measured  : nodes;
-}.
-
-Definition abs_apply_op (st : abs_state) (op : operation) : abs_state :=
-  match op with
-  | Intervene n _ =>
-      mk_abs_state
-        (mk_aug_graph
-          (remove_incoming n (dag (abs_graph st)))
-          (label_of (abs_graph st)))
-        (measured st)
-  | Randomize n =>
-      mk_abs_state
-        (mk_aug_graph
-          (remove_incoming n (dag (abs_graph st)))
-          (label_of (abs_graph st)))
-        (measured st)
-  | Measure n =>
-      mk_abs_state (abs_graph st) (measured st ++ [n])
   end.
 
 (* ---- Helper lemmas: how find_parents/node_in_graph interact with surgery ---- *)
@@ -505,94 +494,127 @@ Proof.
   intros n w [V E]. reflexivity.
 Qed.
 
-Lemma apply_op_preserves_wf : forall (G0 : graph) (U : raw_context) (st st' : unit_state) (op : operation),
-  unit_state_wf G0 st ->
-  apply_op G0 U st op = Some st' ->
-  unit_state_wf G0 st'.
+Lemma nodes_in_graph_remove_incoming : forall (n : node) (G : graph),
+  nodes_in_graph (remove_incoming n G) = nodes_in_graph G.
+Proof. intros n [V E]. reflexivity. Qed.
+
+Lemma nodes_in_graph_cut_aug : forall (n : node) (ag : aug_graph),
+  nodes_in_graph (dag (cut_aug n ag)) = nodes_in_graph (dag ag).
+Proof. intros n ag. apply nodes_in_graph_remove_incoming. Qed.
+
+(* a cut moves no node and no label, so an operation that was well-formed
+   stays well-formed: this is what lets the hypotheses of the one-step
+   correctness lemma travel along a whole run *)
+Lemma wf_operation_cut_aug : forall (ag : aug_graph) (n : node) (op : operation),
+  wf_operation ag op -> wf_operation (cut_aug n ag) op.
 Proof.
-  intros G0 U st st' op Hwf Hop.
+  intros ag n op Hop. unfold cut_aug.
+  destruct op as [m v | m | m]; unfold wf_operation in *; cbn [dag label_of] in *.
+  - rewrite node_in_graph_remove_incoming. exact Hop.
+  - rewrite node_in_graph_remove_incoming. exact Hop.
+  - destruct Hop as [Hin Hlab]. split.
+    + rewrite node_in_graph_remove_incoming. exact Hin.
+    + exact Hlab.
+Qed.
+
+Lemma apply_op_preserves_wf : forall (U : raw_context) (st st' : unit_state) (op : operation),
+  unit_state_wf st ->
+  apply_op U st op = Some st' ->
+  unit_state_wf st'.
+Proof.
+  intros U st st' op Hwf Hop.
   destruct op as [n v | n | n]; simpl in Hop.
-  - (* Intervene n v *)
+  - (* Intervene n v: the cut deletes exactly the edges the new mechanism
+       stops reading, so compatibility survives *)
     inversion Hop; subst; clear Hop.
-    unfold unit_state_wf, dag_fun_compatible in *. cbn [cur_fun log].
+    unfold unit_state_wf, dag_fun_compatible, cut_aug in *.
+    cbn [cur_graph cur_fun log dag label_of] in *.
     intros w u pa1 pa2 Hin Hagree.
     unfold do_graphfun.
     destruct (w =? n) eqn:Hwn.
     + reflexivity.
-    + apply Hwf; assumption.
-  - (* Randomize n *)
+    + apply Nat.eqb_neq in Hwn.
+      rewrite node_in_graph_remove_incoming in Hin.
+      rewrite (find_parents_remove_incoming_neq n w (dag (cur_graph st)) Hwn) in Hagree.
+      apply Hwf; assumption.
+  - (* Randomize n: same, with [f_unobs] in place of the constant *)
     inversion Hop; subst; clear Hop.
-    unfold unit_state_wf, dag_fun_compatible in *. cbn [cur_fun log].
+    unfold unit_state_wf, dag_fun_compatible, cut_aug in *.
+    cbn [cur_graph cur_fun log dag label_of] in *.
     intros w u pa1 pa2 Hin Hagree.
     unfold randomize_graphfun.
     destruct (w =? n) eqn:Hwn.
     + reflexivity.
-    + apply Hwf; assumption.
-  - (* Measure n *)
-    destruct (find_value G0 (cur_fun st) n U []) eqn:Hfv.
+    + apply Nat.eqb_neq in Hwn.
+      rewrite node_in_graph_remove_incoming in Hin.
+      rewrite (find_parents_remove_incoming_neq n w (dag (cur_graph st)) Hwn) in Hagree.
+      apply Hwf; assumption.
+  - (* Measure n: changes neither component *)
+    destruct (find_value (dag (cur_graph st)) (cur_fun st) n U []) eqn:Hfv.
     + inversion Hop; subst; clear Hop.
       unfold unit_state_wf in *. simpl. apply Hwf.
     + discriminate Hop.
 Qed.
 
-Fixpoint run_unit (G0 : graph) (U : raw_context) (st : unit_state) (p : operations)
+Fixpoint run_unit (U : raw_context) (st : unit_state) (p : operations)
     : option unit_state :=
   match p with
   | []       => Some st
   | op :: p' =>
-      match apply_op G0 U st op with
-      | Some st' => run_unit G0 U st' p'
+      match apply_op U st op with
+      | Some st' => run_unit U st' p'
       | None     => None
       end
   end.
 
-Lemma run_unit_preserves_wf : forall (G0 : graph) (U : raw_context) (p : operations) (st st' : unit_state),
-  unit_state_wf G0 st ->
-  run_unit G0 U st p = Some st' ->
-  unit_state_wf G0 st'.
+Lemma run_unit_preserves_wf : forall (U : raw_context) (p : operations) (st st' : unit_state),
+  unit_state_wf st ->
+  run_unit U st p = Some st' ->
+  unit_state_wf st'.
 Proof.
-  intros G0 U p.
+  intros U p.
   induction p as [| op p' IH]; intros st st' Hwf Hrun.
   - simpl in Hrun. inversion Hrun; subst. exact Hwf.
-  - simpl in Hrun. destruct (apply_op G0 U st op) as [st_mid|] eqn:Hop.
+  - simpl in Hrun. destruct (apply_op U st op) as [st_mid|] eqn:Hop.
     + apply (IH st_mid st').
-      * exact (apply_op_preserves_wf G0 U st st_mid op Hwf Hop).
+      * exact (apply_op_preserves_wf U st st_mid op Hwf Hop).
       * exact Hrun.
     + discriminate Hrun.
 Qed.
 
-Lemma run_unit_app : forall (G0 : graph) (U : raw_context) (p1 p2 : operations) (st st' : unit_state),
-  run_unit G0 U st (p1 ++ p2) = Some st' <->
-  exists st_mid, run_unit G0 U st p1 = Some st_mid /\ run_unit G0 U st_mid p2 = Some st'.
+Lemma run_unit_app : forall (U : raw_context) (p1 p2 : operations) (st st' : unit_state),
+  run_unit U st (p1 ++ p2) = Some st' <->
+  exists st_mid, run_unit U st p1 = Some st_mid /\ run_unit U st_mid p2 = Some st'.
 Proof.
-  intros G0 U p1.
+  intros U p1.
   induction p1 as [| op p1' IH]; intros p2 st st'.
   - simpl. split.
     + intros H. exists st. split; [reflexivity | exact H].
     + intros [st_mid [Heq H]]. inversion Heq; subst. exact H.
-  - simpl. destruct (apply_op G0 U st op) as [st1|] eqn:Hop.
+  - simpl. destruct (apply_op U st op) as [st1|] eqn:Hop.
     + apply IH.
     + split.
       * discriminate.
       * intros [st_mid [H1 _]]. discriminate H1.
 Qed.
 
-Lemma measure_total : forall (G0 : graph) (U : raw_context) (p : operations) (st st' : unit_state),
-  run_unit G0 U st p = Some st' ->
+Lemma measure_total : forall (U : raw_context) (p : operations) (st st' : unit_state),
+  run_unit U st p = Some st' ->
   length (log st') =
     length (log st) +
     length (filter (fun op => match op with Measure _ => true | _ => false end) p).
 Proof.
-  intros G0 U p.
+  intros U p.
   induction p as [| op p' IH]; intros st st' Hrun.
   - simpl in Hrun. inversion Hrun; subst. simpl. lia.
   - simpl in Hrun.
-    destruct (apply_op G0 U st op) as [st1|] eqn:Hop; [| discriminate Hrun].
+    destruct (apply_op U st op) as [st1|] eqn:Hop; [| discriminate Hrun].
     specialize (IH st1 st' Hrun).
     destruct op as [n v | n | n]; simpl in Hop.
     + inversion Hop; subst. simpl in IH. simpl. lia.
     + inversion Hop; subst. simpl in IH. simpl. lia.
-    + destruct (find_value G0 (cur_fun st) n U []) as [v|] eqn:Hfv; [| discriminate Hop].
+    + destruct (find_value (dag (cur_graph st)) (cur_fun st) n U []) as [v|] eqn:Hfv;
+        [| discriminate Hop].
       inversion Hop; subst. simpl in IH.
       rewrite length_app in IH. simpl in IH.
       simpl. lia.
@@ -603,8 +625,8 @@ Fixpoint run_all (e : experiment) (us : list raw_context)
   match us with
   | [] => Some []
   | U :: rest =>
-      let init_st := mk_unit_state (init_fun e) [] in
-      match run_unit (dag (init_graph e)) U init_st (ops e) with
+      let init_st := mk_unit_state (init_graph e) (init_fun e) [] in
+      match run_unit U init_st (ops e) with
       | None     => None
       | Some st' =>
           match run_all e rest with
@@ -632,108 +654,83 @@ Definition concrete_logs (e : experiment) (us : list raw_context)
 (* the total version is the one the distribution layer will use.           *)
 (* ===================================================================== *)
 
-Definition apply_op_total (G0 : graph) (U : raw_context) (st : unit_state)
+Definition apply_op_total (U : raw_context) (st : unit_state)
     (op : operation) : unit_state :=
   match op with
-  | Intervene n v => mk_unit_state (do_graphfun n v (cur_fun st)) (log st)
-  | Randomize n   => mk_unit_state (randomize_graphfun n (cur_fun st)) (log st)
-  | Measure n     => mk_unit_state (cur_fun st)
-                                   (log st ++ [(n, eval G0 (cur_fun st) n U)])
+  | Intervene n v => mk_unit_state (cut_aug n (cur_graph st))
+                                   (do_graphfun n v (cur_fun st)) (log st)
+  | Randomize n   => mk_unit_state (cut_aug n (cur_graph st))
+                                   (randomize_graphfun n (cur_fun st)) (log st)
+  | Measure n     => mk_unit_state (cur_graph st) (cur_fun st)
+                                   (log st ++ [(n, eval (dag (cur_graph st))
+                                                        (cur_fun st) n U)])
   end.
 
-Fixpoint run_unit_total (G0 : graph) (U : raw_context) (st : unit_state)
+Fixpoint run_unit_total (U : raw_context) (st : unit_state)
     (p : operations) : unit_state :=
   match p with
   | []       => st
-  | op :: p' => run_unit_total G0 U (apply_op_total G0 U st op) p'
+  | op :: p' => run_unit_total U (apply_op_total U st op) p'
   end.
 
-Lemma apply_op_total_correct : forall (ag : aug_graph) (U : raw_context)
+Lemma apply_op_total_correct : forall (U : raw_context)
     (st : unit_state) (op : operation),
-  G_well_formed (dag ag) = true ->
-  contains_cycle (dag ag) = false ->
-  is_assignment_for U (nodes_in_graph (dag ag)) = true ->
-  wf_operation ag op ->
-  apply_op (dag ag) U st op = Some (apply_op_total (dag ag) U st op).
+  G_well_formed (dag (cur_graph st)) = true ->
+  contains_cycle (dag (cur_graph st)) = false ->
+  is_assignment_for U (nodes_in_graph (dag (cur_graph st))) = true ->
+  wf_operation (cur_graph st) op ->
+  apply_op U st op = Some (apply_op_total U st op).
 Proof.
-  intros ag U st op Hwf Hcyc HU Hop.
+  intros U st op Hwf Hcyc HU Hop.
   destruct op as [n v | n | n]; simpl; try reflexivity.
   (* Measure: the solve is defined, so the [eval] default is not taken *)
   destruct Hop as [Hin _].
-  rewrite (eval_find_value (dag ag) (cur_fun st) n U Hwf Hcyc HU Hin).
+  rewrite (eval_find_value (dag (cur_graph st)) (cur_fun st) n U Hwf Hcyc HU Hin).
   reflexivity.
 Qed.
 
-Lemma run_unit_total_correct : forall (ag : aug_graph) (U : raw_context)
-    (p : operations) (st : unit_state),
-  G_well_formed (dag ag) = true ->
-  contains_cycle (dag ag) = false ->
-  is_assignment_for U (nodes_in_graph (dag ag)) = true ->
-  Forall (wf_operation ag) p ->
-  run_unit (dag ag) U st p = Some (run_unit_total (dag ag) U st p).
-Proof.
-  intros ag U p.
-  induction p as [| op p' IH]; intros st Hwf Hcyc HU Hops.
-  - reflexivity.
-  - inversion Hops as [| op0 p0 Hop Hp' ]; subst.
-    simpl. rewrite (apply_op_total_correct ag U st op Hwf Hcyc HU Hop).
-    apply IH; assumption.
-Qed.
+(* The whole-run version of the lemma above is [Correctness.run_unit_total_correct]:
+   it needs [G_well_formed] and [contains_cycle] to SURVIVE each cut, and those
+   two facts are proved there. *)
 
 (* ===================================================================== *)
-(* Abstract (graph-surgical) semantics                                   *)
+(* The post-experiment graph, as a projection of the one semantics       *)
 (* ===================================================================== *)
 
-Fixpoint abs_run (st : abs_state) (p : operations) : abs_state :=
-  match p with
-  | []       => st
-  | op :: p' => abs_run (abs_apply_op st op) p'
-  end.
+Definition init_state (e : experiment) : unit_state :=
+  mk_unit_state (init_graph e) (init_fun e) [].
 
-Definition abs_init (e : experiment) : abs_state :=
-  mk_abs_state (init_graph e) [].
-
+(* The graph a protocol leaves behind.  No second traversal of the operation
+   list: this is the graph component of the SAME run, and [Measure] is the
+   only op that reads [U], so the component does not depend on which unit the
+   protocol was run on -- [cur_graph_run_unit_total_U] below.  The [[]] is
+   therefore an arbitrary choice, not a claim about an empty unit. *)
 Definition post_experiment_dag (e : experiment) : graph :=
-  dag (abs_graph (abs_run (abs_init e) (ops e))).
+  dag (cur_graph (run_unit_total [] (init_state e) (ops e))).
 
-(* ===================================================================== *)
-(* Simulation invariant: concrete log tracks the abstract measured set   *)
-(* ===================================================================== *)
-
-Lemma apply_op_measured_agree : forall (G0 : graph) (U : raw_context) (st st1 : unit_state)
-    (a : abs_state) (op : operation),
-  map fst (log st) = measured a ->
-  apply_op G0 U st op = Some st1 ->
-  map fst (log st1) = measured (abs_apply_op a op).
+(* The structural component of a run depends only on the structural component
+   of where it started: not on the mechanisms, and not on the unit.  This is
+   the commuting square of RAE_plan.md section 3 -- now a projection lemma
+   about ONE semantics rather than a soundness theorem between two. *)
+Lemma cur_graph_run_unit_total : forall (p : operations) (U U' : raw_context)
+    (st st' : unit_state),
+  cur_graph st = cur_graph st' ->
+  cur_graph (run_unit_total U st p) = cur_graph (run_unit_total U' st' p).
 Proof.
-  intros G0 U st st1 a op Heq Hop.
-  destruct op as [n v | n | n]; simpl in Hop.
-  - inversion Hop; subst. simpl. exact Heq.
-  - inversion Hop; subst. simpl. exact Heq.
-  - destruct (find_value G0 (cur_fun st) n U []) as [v0|] eqn:Hfv; [| discriminate Hop].
-    inversion Hop; subst. simpl.
-    unfold assignment in *.
-    rewrite map_app. simpl. rewrite Heq. reflexivity.
+  induction p as [| op p' IH]; intros U U' st st' Heq.
+  - exact Heq.
+  - simpl. apply IH. destruct op as [n v | n | n]; simpl.
+    + rewrite Heq. reflexivity.
+    + rewrite Heq. reflexivity.
+    + exact Heq.
 Qed.
 
-Lemma measured_agree : forall (G0 : graph) (U : raw_context) (p : operations)
-    (st st' : unit_state) (a : abs_state),
-  map fst (log st) = measured a ->
-  run_unit G0 U st p = Some st' ->
-  map fst (log st') = measured (abs_run a p).
+Corollary cur_graph_run_unit_total_U : forall (p : operations) (U U' : raw_context)
+    (st : unit_state),
+  cur_graph (run_unit_total U st p) = cur_graph (run_unit_total U' st p).
 Proof.
-  intros G0 U p.
-  induction p as [| op p' IH]; intros st st' a Heq Hrun.
-  - simpl in Hrun. inversion Hrun; subst. simpl. exact Heq.
-  - simpl in Hrun.
-    destruct (apply_op G0 U st op) as [st1|] eqn:Hop; [| discriminate Hrun].
-    simpl.
-    apply (IH st1 st' (abs_apply_op a op)).
-    + apply (apply_op_measured_agree G0 U st st1 a op Heq Hop).
-    + exact Hrun.
+  intros p U U' st. apply cur_graph_run_unit_total. reflexivity.
 Qed.
-
-
 
 (* ===================================================================== *)
 (* Backdoor criterion — syntactic and semantic                           *)
