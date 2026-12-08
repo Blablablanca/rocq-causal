@@ -72,8 +72,9 @@ Definition graphfun_of_tables (ts : assignments ftable) (dflt : ftable)
            | None   => nodefun_of_table dflt
            end.
 
-(* the mechanism that makes a node read its own unobserved value, i.e. what
-   [Randomize] installs.  Exposed so an interface can offer it as a preset. *)
+(* the mechanism that makes a node read its own unobserved value -- what an
+   allocation node does with its coin.  Exposed so an interface can offer
+   it as a preset. *)
 Definition ftable_source : nodefun nat := f_unobs nat.
 
 (* =====================================================================
@@ -152,41 +153,51 @@ Definition demo_parents (V : nodes) (E : edges) (n : node) : nodes :=
 Definition demo_topo (V : nodes) (E : edges) : option nodes :=
   topological_sort (V, E).
 
-Definition demo_aug (V : nodes) (E : edges) (unmeas : nodes) : aug_graph :=
-  mk_aug_graph (V, E)
-    (fun n => if existsb (fun m => m =? n) unmeas
-              then Unmeasurable else Unlabeled).
+(* labels from two lists: allocation nodes (which hold a [Randomize]
+   coin, D18) and unmeasurable nodes; everything else is unlabeled *)
+Definition demo_label (unmeas alloc : nodes) (n : node) : node_label :=
+  if existsb (fun m => m =? n) alloc then Allocation
+  else if existsb (fun m => m =? n) unmeas then Unmeasurable
+  else Unlabeled.
+
+Definition demo_aug (V : nodes) (E : edges) (unmeas alloc : nodes) : aug_graph :=
+  mk_aug_graph (V, E) (demo_label unmeas alloc).
 
 (* the boolean form of [Main.wf_operation], so the interface can grey out an
    operation the development would reject.  Proved equivalent below rather
    than left as a lookalike. *)
-Definition demo_op_runnable (V : nodes) (E : edges) (unmeas : nodes)
+Definition demo_op_runnable (V : nodes) (E : edges) (unmeas alloc : nodes)
     (op : operation) : bool :=
-  let ag := demo_aug V E unmeas in
+  let ag := demo_aug V E unmeas alloc in
   match op with
   | Intervene n _ => node_in_graph n (dag ag)
-  | Randomize n   => node_in_graph n (dag ag)
-  | Measure n     => andb (node_in_graph n (dag ag))
-                          (negb (is_unmeasurable ag n))
+  | Randomize n r => node_in_graph n (dag ag) && node_in_graph r (dag ag)
+                     && node_label_eqb (label_of ag r) Allocation
+                     && negb (node_label_eqb (label_of ag n) Allocation)
+  | Measure n     => node_in_graph n (dag ag)
+                     && negb (node_label_eqb (label_of ag n) Unmeasurable)
+                     && negb (node_label_eqb (label_of ag n) Allocation)
   end.
 
-Lemma demo_op_runnable_correct : forall (V : nodes) (E : edges)
-    (unmeas : nodes) (op : operation),
-  demo_op_runnable V E unmeas op = true
-  <-> wf_operation (demo_aug V E unmeas) op.
+Lemma node_label_eqb_false : forall l1 l2,
+  node_label_eqb l1 l2 = false <-> l1 <> l2.
 Proof.
-  intros V E unmeas op.
-  unfold demo_op_runnable, demo_aug, is_unmeasurable, wf_operation.
-  destruct op as [n v | n | n]; simpl.
-  - split; intro H; exact H.
-  - split; intro H; exact H.
-  - destruct (existsb (fun m => m =? n) unmeas) eqn:He; simpl.
-    + split.
-      * intros H. rewrite andb_false_r in H. discriminate H.
-      * intros [_ H2]. exfalso. apply H2. reflexivity.
-    + split.
-      * intros H. rewrite andb_true_r in H. split; [exact H | discriminate].
-      * intros [H1 _]. rewrite andb_true_r. exact H1.
+  intros l1 l2. split.
+  - intros H E. subst l2. rewrite node_label_eqb_refl in H. discriminate H.
+  - intros H. destruct (node_label_eqb l1 l2) eqn:E; [| reflexivity].
+    apply node_label_eqb_eq in E. contradiction.
+Qed.
+
+Lemma demo_op_runnable_correct : forall (V : nodes) (E : edges)
+    (unmeas alloc : nodes) (op : operation),
+  demo_op_runnable V E unmeas alloc op = true
+  <-> wf_operation (demo_aug V E unmeas alloc) op.
+Proof.
+  intros V E unmeas alloc op.
+  unfold demo_op_runnable, wf_operation.
+  destruct op as [n v | n r | n];
+    rewrite ?andb_true_iff, ?negb_true_iff, ?node_label_eqb_eq, ?node_label_eqb_false;
+    tauto.
 Qed.
 
 (* =====================================================================
@@ -231,6 +242,6 @@ Definition demo_backdoor_gen (V : nodes) (E : edges) (Xs : nodes) (r : node)
 (* [unmeas] is threaded in so the state carries the REAL labels, rather than
    a flat [Unlabeled] that would disagree with [demo_op_runnable]. *)
 Definition run_demo (V : nodes) (E : edges) (tables : assignments ftable)
-    (dflt : ftable) (U : raw_context) (unmeas : nodes)
+    (dflt : ftable) (U : raw_context) (unmeas alloc : nodes)
     (p : operations) : list step :=
-  trace (demo_aug V E unmeas) U (graphfun_of_tables tables dflt) p.
+  trace (demo_aug V E unmeas alloc) U (graphfun_of_tables tables dflt) p.

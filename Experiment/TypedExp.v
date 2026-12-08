@@ -57,13 +57,13 @@ Set Implicit Arguments.
    replaced by [Node G] and intervention values by elements of [dom n]. *)
 Inductive toperation : Type :=
   | TIntervene (n : Node G) (v : dom n)
-  | TRandomize (n : Node G)
+  | TRandomize (n r : Node G)   (* randomize n with the coin of allocation node r *)
   | TMeasure   (n : Node G).
 
 Definition elab_op (op : toperation) : Main.operation :=
   match op with
   | TIntervene n v  => Main.Intervene (ssval n) (enc n v)
-  | TRandomize n    => Main.Randomize (ssval n)
+  | TRandomize n r  => Main.Randomize (ssval n) (ssval r)
   | TMeasure n      => Main.Measure   (ssval n)
   end.
 
@@ -80,8 +80,10 @@ Definition elab_ops (p : list toperation) : Main.operations :=
 Definition twf_operation (ag : Main.aug_graph) (op : toperation) : Prop :=
   match op with
   | TIntervene _ _ => True
-  | TRandomize _   => True
+  | TRandomize n r => Main.label_of ag (ssval r) = Main.Allocation
+                      /\ Main.label_of ag (ssval n) <> Main.Allocation
   | TMeasure n     => Main.label_of ag (ssval n) <> Main.Unmeasurable
+                      /\ Main.label_of ag (ssval n) <> Main.Allocation
   end.
 
 Lemma elab_op_wf (ag : Main.aug_graph) (op : toperation) :
@@ -91,8 +93,9 @@ Lemma elab_op_wf (ag : Main.aug_graph) (op : toperation) :
 Proof.
 move=> Hag; case: op => /=.
 - by move=> n v _; rewrite Hag; exact: node_in_graph_ssval.
-- by move=> n _; rewrite Hag; exact: node_in_graph_ssval.
-- by move=> n Hl; split; [rewrite Hag; exact: node_in_graph_ssval|].
+- move=> n r [Hr Hn]; rewrite Hag.
+  by split; [exact: node_in_graph_ssval | split; [exact: node_in_graph_ssval | split]].
+- by move=> n [Hl Ha]; split; [rewrite Hag; exact: node_in_graph_ssval | split].
 Qed.
 
 Lemma elab_ops_wf (ag : Main.aug_graph) (p : list toperation) :
@@ -169,10 +172,12 @@ Definition elab_exp (te : texperiment) : Main.experiment :=
    measurable. *)
 Theorem elab_exp_wf (te : texperiment) :
   Main.wf_aug_graph (te_aug te) ->
+  Main.alloc_isolated (te_aug te) ->
   List.Forall (twf_operation (te_aug te)) (te_ops te) ->
   Main.experiment_wf (elab_exp te).
 Proof.
-move=> Hag Hops; split; first exact: Hag.
+move=> Hag Hiso Hops; split; first exact: Hag.
+split; first exact: Hiso.
 split; last exact: elab_compatible.
 by apply: elab_ops_wf.
 Qed.
@@ -190,11 +195,11 @@ End TypedOps.
 (* randomize the treatment, then measure the response -- the typed twin of
    [Main.simple_rct]'s program *)
 Definition trct_3 : list (toperation dom_3) :=
-  @TRandomize G3 dom_3 x3 :: @TMeasure G3 dom_3 y3 :: nil.
+  @TRandomize G3 dom_3 x3 a3 :: @TMeasure G3 dom_3 y3 :: nil.
 
 Example trct_3_elaborates :
   elab_ops enc_3 trct_3
-  = (Main.Randomize 1 :: Main.Measure 2 :: nil)%N.
+  = (Main.Randomize 1 4 :: Main.Measure 2 :: nil)%N.
 Proof. reflexivity. Qed.
 
 (* a typed intervention: the value is a [treatment], not a code.  [drug]
@@ -656,13 +661,97 @@ Qed.
 (* --------------------------------------------------------------------- *)
 (* Everything above is general in the protocol.  This block is general in
    the MODEL: any well-formed acyclic graph, any mechanisms, any exogenous
-   law, any two distinct nodes.  rct3's results become instances.
+   law.  rct3's results become instances.
 
-   Three facts carry it, and all three are already proved:
-     [solve_randE]     randomizing a and solving = intervening at a's draw
-     [solve_do_off]    setting a makes the solve ignore a's own slot
-     [dmap_split_off]  so a's slot splits off the product law
-   What is left is to read the two logged columns off the runner. *)
+   D18: [Randomize a r] gives a the coin held by an ISOLATED allocation
+   node r.  Four facts carry the block:
+     [solve_randE]              randomizing = intervening at the allocated coin
+     [alloc_coin]               the coin is a function of r's slot alone
+     [solve_do_off_childless]   the intervened model never reads r's slot
+     [dmap_split_off]           so r's slot splits off the product law
+   What is left is to read the logged columns off the runner. *)
+
+(* --- the allocation ------------------------------------------------------
+   An allocation node touches no edge of G.  No parents: its value depends
+   on its own slot alone.  No children: nothing but the node it is wired to
+   can see that slot. *)
+Definition isolated (r : Node G) : Prop :=
+  forall u v, List.In (u, v) (snd G) -> u <> ssval r /\ v <> ssval r.
+
+Lemma isolated_parentless (r : Node G) :
+  isolated r -> forall u, ~ List.In (u, ssval r) (snd G).
+Proof. by move=> Hiso u Hu; case: (Hiso _ _ Hu) => _; apply. Qed.
+
+Lemma isolated_childless (r : Node G) :
+  isolated r -> forall u, ~ List.In (ssval r, u) (snd G).
+Proof. by move=> Hiso u Hu; case: (Hiso _ _ Hu) => H _; apply: H. Qed.
+
+(* THE ALLOCATION LAW Q_a: r's own law pushed through r's mechanism and
+   read as a value of a,
+       Q_a = ( x ↦ dec a (F_r (enc r x)) )_# P_r
+   It is free, and independent of everything else because r is isolated.
+   When r's mechanism echoes its noise and r, a share a type and a code,
+   Q_a is just P_r. *)
+Definition fdist_alloc (tF : tgraphfun dom) (a r : Node G) : R.-fdist (dom a) :=
+  dmap (coin enc dec tF a r) (P r).
+
+(* a unit's coin and its readings, as functions of the unit *)
+Lemma solve_rand_coin (tF : tgraphfun dom) (a r : Node G) (w : context dom)
+    (n : Node G) :
+  G_well_formed G = true -> contains_cycle G = false -> isolated r -> r != a ->
+  solve_rand enc dec tF a r w n
+  = solve_do enc dec tF a (coin enc dec tF a r (w r)) w n.
+Proof.
+move=> Hwf Hcyc Hiso Hra.
+rewrite (solve_randE encK tF w n Hwf Hcyc Hra (isolated_parentless Hiso)).
+by rewrite (alloc_coin enc dec tF a w Hwf Hcyc (isolated_parentless Hiso)).
+Qed.
+
+Lemma solve_rand_coin_self (tF : tgraphfun dom) (a r : Node G) (w : context dom) :
+  G_well_formed G = true -> contains_cycle G = false -> isolated r -> r != a ->
+  solve_rand enc dec tF a r w a = coin enc dec tF a r (w r).
+Proof.
+move=> Hwf Hcyc Hiso Hra.
+rewrite (solve_rand_self encK tF w Hwf Hcyc Hra (isolated_parentless Hiso)).
+by rewrite (alloc_coin enc dec tF a w Hwf Hcyc (isolated_parentless Hiso)).
+Qed.
+
+(* SPLITTING OFF THE COIN.  A joint that draws a unit's coin and then
+   anything computed from the arm and the unit that does not read r's slot
+   is drawn by first drawing the arm from Q_a. *)
+Lemma split_coin (tF : tgraphfun dom) (a r : Node G) (B : finType)
+    (T : dom a -> context dom -> B) :
+  (forall (v : dom a) (w w' : context dom),
+     (forall m : Node G, m != r -> w m = w' m) -> T v w = T v w') ->
+  dmap (fun w : context dom =>
+          (coin enc dec tF a r (w r), T (coin enc dec tF a r (w r)) w))
+       (fdist_context P)
+  = dbind (fdist_alloc tF a r)
+          (fun x => dmap (fun y => (x, y)) (dmap (T x) (fdist_context P))).
+Proof.
+move=> HT.
+set c := coin enc dec tF a r.
+transitivity (dmap (fun p : dom r * B => (c p.1, p.2))
+               (dmap (fun w : context dom => (w r, T (c (w r)) w))
+                     (fdist_context P))).
+  by rewrite dmap_comp.
+rewrite (@dmap_split_off G dom R P r B (fun x w => T (c x) w)); last first.
+  by move=> x w w' Hoff; exact: HT.
+rewrite dmap_dbind /fdist_alloc dbind_dmap.
+apply: dbind_eq => x /=.
+by rewrite dmap_comp.
+Qed.
+
+(* the intervened table does not read a childless slot *)
+Lemma solve_do_off_iso (tF : tgraphfun dom) (a r n : Node G) (v : dom a)
+    (w w' : context dom) :
+  G_well_formed G = true -> contains_cycle G = false -> isolated r -> n != r ->
+  (forall m : Node G, m != r -> w m = w' m) ->
+  solve_do enc dec tF a v w n = solve_do enc dec tF a v w' n.
+Proof.
+move=> Hwf Hcyc Hiso Hnr Hoff.
+exact: (solve_do_off_childless enc dec tF v Hwf Hcyc (isolated_childless Hiso) Hnr Hoff).
+Qed.
 
 (* --- the two columns ---------------------------------------------------
    A [Measure] step leaves the mechanism family alone and only appends to
@@ -670,108 +759,100 @@ Qed.
    engine's first-match lookup is why the a column cannot shadow the n
    column. *)
 
-Lemma log_val_rand_fst (te : texperiment dom) (a n : Node G)
+Lemma log_val_rand_fst (te : texperiment dom) (a r n : Node G)
     (w : context dom) :
-  G_well_formed G = true -> contains_cycle G = false ->
-  te_ops te = @TRandomize G dom a :: @TMeasure G dom a
+  te_ops te = @TRandomize G dom a r :: @TMeasure G dom a
                 :: @TMeasure G dom n :: nil ->
-  log_val (elab_exp enc dec te) w a = solve_rand enc dec (te_mech te) a w a.
+  log_val (elab_exp enc dec te) w a = solve_rand enc dec (te_mech te) a r w a.
 Proof.
-move=> Hwf Hcyc Hops.
-rewrite /log_val /elab_exp /elab_ops Hops /= Nat.eqb_refl /=.
-rewrite (Correctness.eval_cur_graph_randomize (te_aug te) _ _ _ _ Hwf Hcyc
-           (node_in_graph_ssval a) (to_assign_complete enc w)
-           (node_in_graph_ssval a)).
-by rewrite /solve_rand.
+move=> Hops.
+by rewrite /log_val /elab_exp /elab_ops Hops /= Nat.eqb_refl /= /solve_rand /rand_graph.
 Qed.
 
-Lemma log_val_rand_snd (te : texperiment dom) (a n : Node G)
+Lemma log_val_rand_snd (te : texperiment dom) (a r n : Node G)
     (w : context dom) :
-  G_well_formed G = true -> contains_cycle G = false ->
-  te_ops te = @TRandomize G dom a :: @TMeasure G dom a
+  te_ops te = @TRandomize G dom a r :: @TMeasure G dom a
                 :: @TMeasure G dom n :: nil ->
-  log_val (elab_exp enc dec te) w n = solve_rand enc dec (te_mech te) a w n.
+  log_val (elab_exp enc dec te) w n = solve_rand enc dec (te_mech te) a r w n.
 Proof.
-move=> Hwf Hcyc Hops.
+move=> Hops.
 (* [n = a] is not an exception: the log then carries a's entry twice, and
-   first-match returns the first, whose value is the same one -- so the
-   claim collapses to the first column. *)
+   first-match returns the first, whose value is the same one. *)
 have [Hna|Hna] := altP (n =P a).
-  rewrite Hna in Hops *; exact: (@log_val_rand_fst te a a w Hwf Hcyc Hops).
+  rewrite Hna in Hops *; exact: (@log_val_rand_fst te a r a w Hops).
 have Han : (ssval a =? ssval n) = false.
   apply/Nat.eqb_neq => E.
   by move/eqP: Hna; apply; exact: (esym (val_inj E)).
-rewrite /log_val /elab_exp /elab_ops Hops /= Han Nat.eqb_refl /=.
-rewrite (Correctness.eval_cur_graph_randomize (te_aug te) _ _ _ _ Hwf Hcyc
-           (node_in_graph_ssval a) (to_assign_complete enc w)
-           (node_in_graph_ssval n)).
-by rewrite /solve_rand.
+by rewrite /log_val /elab_exp /elab_ops Hops /= Han Nat.eqb_refl /= /solve_rand /rand_graph.
 Qed.
 
-(* the randomized column IS the coin: its law is a's own exogenous law,
+(* the randomized column IS the coin: its law is the allocation law,
    whatever the mechanism it displaced said *)
-Lemma rand_full_fst_law (te : texperiment dom) (a n : Node G) :
-  G_well_formed G = true -> contains_cycle G = false ->
-  te_ops te = @TRandomize G dom a :: @TMeasure G dom a
+Lemma rand_full_fst_law (te : texperiment dom) (a r n : Node G) :
+  G_well_formed G = true -> contains_cycle G = false -> isolated r -> r != a ->
+  te_ops te = @TRandomize G dom a r :: @TMeasure G dom a
                 :: @TMeasure G dom n :: nil ->
-  fdist_log_val (elab_exp enc dec te) a = P a.
+  fdist_log_val (elab_exp enc dec te) a = fdist_alloc (te_mech te) a r.
 Proof.
-move=> Hwf Hcyc Hops; rewrite /fdist_log_val.
-rewrite -(fdist_context_marginal P a); apply: dmap_eq => w.
-rewrite (@log_val_rand_fst te a n w Hwf Hcyc Hops).
-exact: (solve_rand_self encK (te_mech te) a w Hwf Hcyc).
+move=> Hwf Hcyc Hiso Hra Hops.
+rewrite /fdist_log_val /fdist_alloc -(fdist_context_marginal P r) dmap_comp.
+apply: dmap_eq => w /=.
+rewrite (@log_val_rand_fst te a r n w Hops).
+exact: (solve_rand_coin_self (te_mech te) w Hwf Hcyc Hiso Hra).
 Qed.
 
-(* THE THEOREM.  The pair the protocol logs is drawn by first drawing a's
-   slot from its own law and then drawing n's value from the
-   INTERVENTIONAL law at that value.  No positivity is needed: this is an
+(* THE THEOREM.  The pair the protocol logs is drawn by first drawing the
+   arm from the allocation law and then drawing n's value from the
+   INTERVENTIONAL law at that arm.  No positivity is needed: this is an
    identity of laws, not an estimate. *)
-Theorem rand_full_joint (te : texperiment dom) (a n : Node G) :
-  G_well_formed G = true -> contains_cycle G = false ->
-  te_ops te = @TRandomize G dom a :: @TMeasure G dom a
+Theorem rand_full_joint (te : texperiment dom) (a r n : Node G) :
+  G_well_formed G = true -> contains_cycle G = false -> isolated r -> r != a ->
+  n != r ->
+  te_ops te = @TRandomize G dom a r :: @TMeasure G dom a
                 :: @TMeasure G dom n :: nil ->
   fdist_log_pair (elab_exp enc dec te) a n
-  = dbind (P a) (fun x => dmap (fun y => (x, y))
-                   (fdist_do enc dec (te_mech te) P a x n)).
+  = dbind (fdist_alloc (te_mech te) a r)
+          (fun x => dmap (fun y => (x, y))
+                      (fdist_do enc dec (te_mech te) P a x n)).
 Proof.
-move=> Hwf Hcyc Hops.
-have HF : forall (x : dom a) (w w' : context dom),
-    (forall m : Node G, m != a -> w m = w' m) ->
-    solve_do enc dec (te_mech te) a x w n
-    = solve_do enc dec (te_mech te) a x w' n.
-  by move=> x w w' Hoff; exact: (solve_do_off enc dec (te_mech te) x n Hoff).
+move=> Hwf Hcyc Hiso Hra Hnr Hops.
 rewrite /fdist_log_pair.
 transitivity (dmap (fun w : context dom =>
-    (w a, solve_do enc dec (te_mech te) a (w a) w n)) (fdist_context P)).
+    (coin enc dec (te_mech te) a r (w r),
+     solve_do enc dec (te_mech te) a (coin enc dec (te_mech te) a r (w r)) w n))
+    (fdist_context P)).
   apply: dmap_eq => w.
-  rewrite (@log_val_rand_fst te a n w Hwf Hcyc Hops)
-        (@log_val_rand_snd te a n w Hwf Hcyc Hops).
-  rewrite (solve_rand_self encK (te_mech te) a w Hwf Hcyc).
-  by rewrite (solve_randE enc dec (te_mech te) a w n Hwf Hcyc).
-by rewrite (@dmap_split_off G dom R P a (dom n)
-              (fun x w => solve_do enc dec (te_mech te) a x w n) HF).
+  rewrite (@log_val_rand_fst te a r n w Hops) (@log_val_rand_snd te a r n w Hops).
+  rewrite (solve_rand_coin_self (te_mech te) w Hwf Hcyc Hiso Hra).
+  by rewrite (solve_rand_coin (te_mech te) w n Hwf Hcyc Hiso Hra).
+have HT : forall (v : dom a) (w w' : context dom),
+    (forall m : Node G, m != r -> w m = w' m) ->
+    solve_do enc dec (te_mech te) a v w n = solve_do enc dec (te_mech te) a v w' n.
+  by move=> v w w' Hoff; exact: (@solve_do_off_iso (te_mech te) a r n v w w' Hwf Hcyc Hiso Hnr Hoff).
+by rewrite (@split_coin (te_mech te) a r _ (fun x w => solve_do enc dec (te_mech te) a x w n) HT).
 Qed.
 
-(* ...and therefore, in any arm the coin actually fills, conditioning on
-   the recorded treatment gives the interventional law.  This is the
+(* ...and therefore, in any arm the allocation actually fills, conditioning
+   on the recorded treatment gives the interventional law.  This is the
    general form of identification by randomization. *)
-Corollary rand_full_cond (te : texperiment dom) (a n : Node G)
+Corollary rand_full_cond (te : texperiment dom) (a r n : Node G)
     (x : dom a) (y : dom n) :
-  G_well_formed G = true -> contains_cycle G = false ->
-  te_ops te = @TRandomize G dom a :: @TMeasure G dom a
+  G_well_formed G = true -> contains_cycle G = false -> isolated r -> r != a ->
+  n != r ->
+  te_ops te = @TRandomize G dom a r :: @TMeasure G dom a
                 :: @TMeasure G dom n :: nil ->
-  P a x != 0 ->
+  fdist_alloc (te_mech te) a r x != 0 ->
   cPr (fdist_context P)
       (@outcome_set (elab_exp enc dec te) n y)
       (@outcome_set (elab_exp enc dec te) a x)
   = fdist_do enc dec (te_mech te) P a x n y.
 Proof.
-move=> Hwf Hcyc Hops Hpos.
+move=> Hwf Hcyc Hiso Hra Hnr Hops Hpos.
 apply: (@cPr_outcome_eq (elab_exp enc dec te) a n x y
           (fun z => fdist_do enc dec (te_mech te) P a z n)).
-- by rewrite (@rand_full_fst_law te a n Hwf Hcyc Hops).
-- rewrite (@rand_full_joint te a n Hwf Hcyc Hops).
-  by rewrite (@rand_full_fst_law te a n Hwf Hcyc Hops).
+- by rewrite (@rand_full_fst_law te a r n Hwf Hcyc Hiso Hra Hops).
+- rewrite (@rand_full_joint te a r n Hwf Hcyc Hiso Hra Hnr Hops).
+  by rewrite (@rand_full_fst_law te a r n Hwf Hcyc Hiso Hra Hops).
 Qed.
 
 (* ===================================================================== *)
@@ -780,15 +861,14 @@ Qed.
 (* A real trial does not log two columns.  It logs the treatment, the
    response, and every covariate, mediator and repeated reading the
    protocol asks for.  This block says that logging them breaks nothing
-   and buys the JOINT: the whole table is drawn by flipping the
-   randomizer's coin and then observing the ENTIRE measured list in a
+   and buys the JOINT: the whole table is drawn by drawing the arm from
+   the allocation law and then observing the ENTIRE measured list in a
    world where the treatment was forced to that value.
 
-   The measured list carries no side conditions.  Its nodes need not be
-   distinct, [a] itself may appear in it, the order is free, and no node
-   need be a descendant of [a].  Duplicates are harmless because the
-   engine's log read is first-match and every occurrence of a node carries
-   the same evaluated value. *)
+   The measured list carries one side condition: it may not read the coin
+   node r itself (well-formedness forbids [Measure r] anyway).  Its nodes
+   need not be distinct, [a] itself may appear in it, the order is free,
+   and no node need be a descendant of [a]. *)
 
 (* [\in] on a mathcomp seq, as dsep-core's [List.In] *)
 Lemma mem_In (T : eqType) (x : T) (s : list T) : x \in s -> List.In x s.
@@ -804,29 +884,22 @@ Lemma elab_measures (ns : list (Node G)) :
   = map Main.Measure (map (fun m : Node G => ssval m) ns).
 Proof. by elim: ns => [|m ns IH] //=; rewrite IH. Qed.
 
-(* THE READING LEMMA.  Under "randomize a, then measure ns", every node of
-   ns logs the value the RANDOMIZED model gives it.  This is the only
-   place the runner is touched; everything after it is distribution
-   algebra.  [Correctness.log_run_measures] carries the per-unit content:
-   a [Measure] step leaves [cur_fun] alone, so a whole run of measures
-   evaluates against the one randomized mechanism family, and first-match
-   hands each node its own entry. *)
-Lemma log_val_randomized (te : texperiment dom) (a n : Node G)
+(* THE READING LEMMA.  Under "randomize a with r, then measure ns", every
+   node of ns logs the value the RANDOMIZED model gives it.  This is the
+   only place the runner is touched; everything after it is distribution
+   algebra. *)
+Lemma log_val_randomized (te : texperiment dom) (a r n : Node G)
     (ns : list (Node G)) (w : context dom) :
-  G_well_formed G = true -> contains_cycle G = false ->
-  te_ops te = @TRandomize G dom a :: map (@TMeasure G dom) ns ->
+  te_ops te = @TRandomize G dom a r :: map (@TMeasure G dom) ns ->
   n \in ns ->
-  log_val (elab_exp enc dec te) w n = solve_rand enc dec (te_mech te) a w n.
+  log_val (elab_exp enc dec te) w n = solve_rand enc dec (te_mech te) a r w n.
 Proof.
-move=> Hwf Hcyc Hops Hn.
+move=> Hops Hn.
 have Hin : List.In (ssval n) (map (fun m : Node G => ssval m) ns).
   by apply: List.in_map; apply: mem_In; exact: Hn.
 rewrite /log_val /elab_exp /elab_ops Hops /= elab_measures.
 rewrite (Correctness.log_run_measures _ _ _ _ _ Hin).
-rewrite (Correctness.eval_cur_graph_randomize (te_aug te) _ _ _ _ Hwf Hcyc
-           (node_in_graph_ssval a) (to_assign_complete enc w)
-           (node_in_graph_ssval n)).
-by rewrite /solve_rand.
+by rewrite /solve_rand /rand_graph.
 Qed.
 
 (* --- the table a unit produces ----------------------------------------
@@ -859,43 +932,42 @@ Definition fdist_do_rec (tF : tgraphfun dom) (a : Node G) (x : dom a)
        (fdist_context P).
 
 (* THE MANY-COLUMN THEOREM.  The table the protocol logs is drawn by first
-   drawing a's slot from its own law and then drawing the WHOLE table from
-   the interventional joint at that value.  Same three facts as the
-   two-column case -- [solve_randE], [solve_do_off], [dmap_split_off] --
-   and no positivity: this is an identity of laws. *)
-Theorem rand_many_joint (te : texperiment dom) (a : Node G)
+   drawing the arm from the allocation law and then drawing the WHOLE table
+   from the interventional joint at that arm.  No positivity: this is an
+   identity of laws. *)
+Theorem rand_many_joint (te : texperiment dom) (a r : Node G)
     (k : nat) (ms : k.-tuple (Node G)) :
-  G_well_formed G = true -> contains_cycle G = false ->
-  te_ops te = @TRandomize G dom a :: @TMeasure G dom a
+  G_well_formed G = true -> contains_cycle G = false -> isolated r -> r != a ->
+  r \notin ms ->
+  te_ops te = @TRandomize G dom a r :: @TMeasure G dom a
                 :: map (@TMeasure G dom) ms ->
   fdist_log_arm_rec (elab_exp enc dec te) a ms
-  = dbind (P a) (fun x => dmap (fun y => (x, y))
-                   (fdist_do_rec (te_mech te) x ms)).
+  = dbind (fdist_alloc (te_mech te) a r)
+          (fun x => dmap (fun y => (x, y)) (fdist_do_rec (te_mech te) x ms)).
 Proof.
-move=> Hwf Hcyc Hops.
-have HF : forall (x : dom a) (w w' : context dom),
-    (forall m : Node G, m != a -> w m = w' m) ->
-    ([ffun i : 'I_k => solve_do enc dec (te_mech te) a x w (tnth ms i)]
-       : logrec ms)
-    = [ffun i : 'I_k => solve_do enc dec (te_mech te) a x w' (tnth ms i)].
-  move=> x w w' Hoff; apply/ffunP => i; rewrite !ffunE.
-  exact: (solve_do_off enc dec (te_mech te) x (tnth ms i) Hoff).
+move=> Hwf Hcyc Hiso Hra Hms Hops.
+set c := coin enc dec (te_mech te) a r.
 rewrite /fdist_log_arm_rec.
 transitivity (dmap (fun w : context dom =>
-    (w a, ([ffun i : 'I_k =>
-              solve_do enc dec (te_mech te) a (w a) w (tnth ms i)]
-             : logrec ms))) (fdist_context P)).
+    (c (w r), ([ffun i : 'I_k =>
+                 solve_do enc dec (te_mech te) a (c (w r)) w (tnth ms i)]
+               : logrec ms))) (fdist_context P)).
   apply: dmap_eq => w.
-  rewrite (@log_val_randomized te a a (a :: ms) w Hwf Hcyc Hops (mem_head a ms)).
-  rewrite (solve_rand_self encK (te_mech te) a w Hwf Hcyc).
+  rewrite (@log_val_randomized te a r a (a :: ms) w Hops (mem_head a ms)).
+  rewrite (solve_rand_coin_self (te_mech te) w Hwf Hcyc Hiso Hra).
   congr (_, _); apply/ffunP => i; rewrite /log_rec !ffunE.
-  rewrite (@log_val_randomized te a (tnth ms i) (a :: ms) w Hwf Hcyc Hops);
+  rewrite (@log_val_randomized te a r (tnth ms i) (a :: ms) w Hops);
     last by rewrite inE mem_tnth orbT.
-  by rewrite (solve_randE enc dec (te_mech te) a w (tnth ms i) Hwf Hcyc).
-rewrite /fdist_do_rec.
-by rewrite (@dmap_split_off G dom R P a (logrec ms)
-   (fun x w => [ffun i : 'I_k =>
-                  solve_do enc dec (te_mech te) a x w (tnth ms i)]) HF).
+  by rewrite (solve_rand_coin (te_mech te) w (tnth ms i) Hwf Hcyc Hiso Hra).
+have HT : forall (v : dom a) (w w' : context dom),
+    (forall m : Node G, m != r -> w m = w' m) ->
+    ([ffun i : 'I_k => solve_do enc dec (te_mech te) a v w (tnth ms i)] : logrec ms)
+    = [ffun i : 'I_k => solve_do enc dec (te_mech te) a v w' (tnth ms i)].
+  move=> v w w' Hoff; apply/ffunP => i; rewrite !ffunE.
+  have Hnr : tnth ms i != r by apply/eqP => E; move: Hms; rewrite -E mem_tnth.
+  exact: (@solve_do_off_iso (te_mech te) a r (tnth ms i) v w w' Hwf Hcyc Hiso Hnr Hoff).
+by rewrite (@split_coin (te_mech te) a r _ (fun x w => [ffun i : 'I_k =>
+              solve_do enc dec (te_mech te) a x w (tnth ms i)] : logrec ms) HT).
 Qed.
 
 (* --- generic observables ----------------------------------------------
@@ -956,43 +1028,45 @@ Definition record_set (e : Main.experiment) (k : nat) (ms : k.-tuple (Node G))
     (y : logrec ms) : {set context dom} := obs_set (log_rec e ms) y.
 
 (* the arm column is still the coin, however many columns follow it *)
-Lemma rand_many_fst_law (te : texperiment dom) (a : Node G)
+Lemma rand_many_fst_law (te : texperiment dom) (a r : Node G)
     (k : nat) (ms : k.-tuple (Node G)) :
-  G_well_formed G = true -> contains_cycle G = false ->
-  te_ops te = @TRandomize G dom a :: @TMeasure G dom a
+  G_well_formed G = true -> contains_cycle G = false -> isolated r -> r != a ->
+  te_ops te = @TRandomize G dom a r :: @TMeasure G dom a
                 :: map (@TMeasure G dom) ms ->
-  fdist_log_val (elab_exp enc dec te) a = P a.
+  fdist_log_val (elab_exp enc dec te) a = fdist_alloc (te_mech te) a r.
 Proof.
-move=> Hwf Hcyc Hops; rewrite /fdist_log_val.
-rewrite -(fdist_context_marginal P a); apply: dmap_eq => w.
-rewrite (@log_val_randomized te a a (a :: ms) w Hwf Hcyc Hops (mem_head a ms)).
-exact: (solve_rand_self encK (te_mech te) a w Hwf Hcyc).
+move=> Hwf Hcyc Hiso Hra Hops.
+rewrite /fdist_log_val /fdist_alloc -(fdist_context_marginal P r) dmap_comp.
+apply: dmap_eq => w /=.
+rewrite (@log_val_randomized te a r a (a :: ms) w Hops (mem_head a ms)).
+exact: (solve_rand_coin_self (te_mech te) w Hwf Hcyc Hiso Hra).
 Qed.
 
-(* ...so in any arm the coin actually fills, conditioning on the recorded
-   treatment gives the INTERVENTIONAL JOINT over everything measured.
-   Not one outcome marginal at a time: the whole table at once, which is
-   what licenses any quantity computed from it. *)
-Corollary rand_many_cond (te : texperiment dom) (a : Node G)
+(* ...so in any arm the allocation actually fills, conditioning on the
+   recorded treatment gives the INTERVENTIONAL JOINT over everything
+   measured.  Not one outcome marginal at a time: the whole table at once,
+   which is what licenses any quantity computed from it. *)
+Corollary rand_many_cond (te : texperiment dom) (a r : Node G)
     (k : nat) (ms : k.-tuple (Node G)) (x : dom a) (y : logrec ms) :
-  G_well_formed G = true -> contains_cycle G = false ->
-  te_ops te = @TRandomize G dom a :: @TMeasure G dom a
+  G_well_formed G = true -> contains_cycle G = false -> isolated r -> r != a ->
+  r \notin ms ->
+  te_ops te = @TRandomize G dom a r :: @TMeasure G dom a
                 :: map (@TMeasure G dom) ms ->
-  P a x != 0 ->
+  fdist_alloc (te_mech te) a r x != 0 ->
   cPr (fdist_context P) (@record_set (elab_exp enc dec te) k ms y)
                         (@outcome_set (elab_exp enc dec te) a x)
   = fdist_do_rec (te_mech te) x ms y.
 Proof.
-move=> Hwf Hcyc Hops Hpos.
+move=> Hwf Hcyc Hiso Hra Hms Hops Hpos.
 rewrite /record_set -obs_set_outcome.
 apply: (@cPr_obs_eq (dom a) (logrec ms)
           (fun w : context dom => log_val (elab_exp enc dec te) w a)
           (log_rec (elab_exp enc dec te) ms) x y
           (fun z => fdist_do_rec (te_mech te) z ms)).
-- by rewrite -/(fdist_log_val _ a) (@rand_many_fst_law te a k ms Hwf Hcyc Hops).
+- by rewrite -/(fdist_log_val _ a) (@rand_many_fst_law te a r k ms Hwf Hcyc Hiso Hra Hops).
 - rewrite -/(fdist_log_arm_rec _ a ms)
-          (@rand_many_joint te a k ms Hwf Hcyc Hops).
-  by rewrite -/(fdist_log_val _ a) (@rand_many_fst_law te a k ms Hwf Hcyc Hops).
+          (@rand_many_joint te a r k ms Hwf Hcyc Hiso Hra Hms Hops).
+  by rewrite -/(fdist_log_val _ a) (@rand_many_fst_law te a r k ms Hwf Hcyc Hiso Hra Hops).
 Qed.
 
 (* THE CONTRAST.  The first statement about TWO arms at once: the
@@ -1000,44 +1074,40 @@ Qed.
    of the interventional laws,
        P_e(ms = y | a = x) − P_e(ms = y | a = x′)
          = P(ms = y | do(a := x)) − P(ms = y | do(a := x′))
-   Both arms must be filled: P_a(x) ≠ 0 and P_a(x′) ≠ 0.  "Not a point
-   mass" would be the wrong condition -- three arms with P_a supported on
+   Both arms must be filled: Q_a(x) ≠ 0 and Q_a(x′) ≠ 0.  "Not a point
+   mass" would be the wrong condition -- three arms with Q_a supported on
    {x₁, x₃} is not a point mass, yet cannot compare x₁ with x₂.
-   x = x′ is allowed; both sides are then 0.
-
-   D18 NOTE: today [Randomize a] reads a's own noise slot, so the
-   allocation law is [P a].  Once D18 is built (the coin on an extra
-   [Allocation] node r), the side condition becomes P_r(x) ≠ 0 ∧
-   P_r(x′) ≠ 0. *)
-Corollary rand_many_contrast (te : texperiment dom) (a : Node G)
+   x = x′ is allowed; both sides are then 0. *)
+Corollary rand_many_contrast (te : texperiment dom) (a r : Node G)
     (k : nat) (ms : k.-tuple (Node G)) (x x' : dom a) (y : logrec ms) :
-  G_well_formed G = true -> contains_cycle G = false ->
-  te_ops te = @TRandomize G dom a :: @TMeasure G dom a
+  G_well_formed G = true -> contains_cycle G = false -> isolated r -> r != a ->
+  r \notin ms ->
+  te_ops te = @TRandomize G dom a r :: @TMeasure G dom a
                 :: map (@TMeasure G dom) ms ->
-  P a x != 0 -> P a x' != 0 ->
+  fdist_alloc (te_mech te) a r x != 0 -> fdist_alloc (te_mech te) a r x' != 0 ->
   cPr (fdist_context P) (@record_set (elab_exp enc dec te) k ms y)
                         (@outcome_set (elab_exp enc dec te) a x)
   - cPr (fdist_context P) (@record_set (elab_exp enc dec te) k ms y)
                           (@outcome_set (elab_exp enc dec te) a x')
   = fdist_do_rec (te_mech te) x ms y - fdist_do_rec (te_mech te) x' ms y.
 Proof.
-move=> Hwf Hcyc Hops Hx Hx'.
-by rewrite (@rand_many_cond te a k ms x y Hwf Hcyc Hops Hx)
-           (@rand_many_cond te a k ms x' y Hwf Hcyc Hops Hx').
+move=> Hwf Hcyc Hiso Hra Hms Hops Hx Hx'.
+by rewrite (@rand_many_cond te a r k ms x y Hwf Hcyc Hiso Hra Hms Hops Hx)
+           (@rand_many_cond te a r k ms x' y Hwf Hcyc Hiso Hra Hms Hops Hx').
 Qed.
 
 (* ...and the AVERAGE effect of any score f on the table, by summing the
    per-cell contrast.  With f an outcome score this is the average
    treatment effect between arms x and x':
        Σ_y f(y)·P_e(ms = y | a = x) − Σ_y f(y)·P_e(ms = y | a = x′)
-         = Σ_y f(y)·P(ms = y | do(a := x)) − Σ_y f(y)·P(ms = y | do(a := x′))
-   Same side condition, same D18 note as above. *)
-Corollary rand_many_contrast_mean (te : texperiment dom) (a : Node G)
+         = Σ_y f(y)·P(ms = y | do(a := x)) − Σ_y f(y)·P(ms = y | do(a := x′)) *)
+Corollary rand_many_contrast_mean (te : texperiment dom) (a r : Node G)
     (k : nat) (ms : k.-tuple (Node G)) (x x' : dom a) (f : logrec ms -> R) :
-  G_well_formed G = true -> contains_cycle G = false ->
-  te_ops te = @TRandomize G dom a :: @TMeasure G dom a
+  G_well_formed G = true -> contains_cycle G = false -> isolated r -> r != a ->
+  r \notin ms ->
+  te_ops te = @TRandomize G dom a r :: @TMeasure G dom a
                 :: map (@TMeasure G dom) ms ->
-  P a x != 0 -> P a x' != 0 ->
+  fdist_alloc (te_mech te) a r x != 0 -> fdist_alloc (te_mech te) a r x' != 0 ->
   \sum_(y : logrec ms) f y *
      cPr (fdist_context P) (@record_set (elab_exp enc dec te) k ms y)
                            (@outcome_set (elab_exp enc dec te) a x)
@@ -1047,87 +1117,82 @@ Corollary rand_many_contrast_mean (te : texperiment dom) (a : Node G)
   = \sum_(y : logrec ms) f y * fdist_do_rec (te_mech te) x ms y
     - \sum_(y : logrec ms) f y * fdist_do_rec (te_mech te) x' ms y.
 Proof.
-move=> Hwf Hcyc Hops Hx Hx'.
+move=> Hwf Hcyc Hiso Hra Hms Hops Hx Hx'.
 rewrite -!sumrB; apply: eq_bigr => y _; rewrite -!mulrBr.
-by rewrite (@rand_many_contrast te a k ms x x' y Hwf Hcyc Hops Hx Hx').
+by rewrite (@rand_many_contrast te a r k ms x x' y Hwf Hcyc Hiso Hra Hms Hops Hx Hx').
 Qed.
 
 (* --- one column at a time: adding columns cannot break identification --
    The many-column protocol still factorises against ANY ONE of its
    columns.  That is the precise sense in which logging covariates is
    free: the two-column conclusion is unchanged by the extra columns
-   standing next to it.  Same proof as the two-column case, with
-   [log_val_randomized] in place of the two hand-rolled reads -- which is
-   why [rand_full_joint] is now an instance (checked just below). *)
-Theorem rand_many_pair (te : texperiment dom) (a n : Node G)
+   standing next to it. *)
+Theorem rand_many_pair (te : texperiment dom) (a r n : Node G)
     (k : nat) (ms : k.-tuple (Node G)) :
-  G_well_formed G = true -> contains_cycle G = false ->
-  te_ops te = @TRandomize G dom a :: @TMeasure G dom a
+  G_well_formed G = true -> contains_cycle G = false -> isolated r -> r != a ->
+  te_ops te = @TRandomize G dom a r :: @TMeasure G dom a
                 :: map (@TMeasure G dom) ms ->
-  n \in a :: ms ->
+  n \in a :: ms -> n != r ->
   fdist_log_pair (elab_exp enc dec te) a n
-  = dbind (P a) (fun x => dmap (fun y => (x, y))
-                   (fdist_do enc dec (te_mech te) P a x n)).
+  = dbind (fdist_alloc (te_mech te) a r)
+          (fun x => dmap (fun y => (x, y))
+                      (fdist_do enc dec (te_mech te) P a x n)).
 Proof.
-move=> Hwf Hcyc Hops Hn.
-have HF : forall (x : dom a) (w w' : context dom),
-    (forall m : Node G, m != a -> w m = w' m) ->
-    solve_do enc dec (te_mech te) a x w n
-    = solve_do enc dec (te_mech te) a x w' n.
-  by move=> x w w' Hoff; exact: (solve_do_off enc dec (te_mech te) x n Hoff).
+move=> Hwf Hcyc Hiso Hra Hops Hn Hnr.
 rewrite /fdist_log_pair.
 transitivity (dmap (fun w : context dom =>
-    (w a, solve_do enc dec (te_mech te) a (w a) w n)) (fdist_context P)).
+    (coin enc dec (te_mech te) a r (w r),
+     solve_do enc dec (te_mech te) a (coin enc dec (te_mech te) a r (w r)) w n))
+    (fdist_context P)).
   apply: dmap_eq => w.
-  rewrite (@log_val_randomized te a a (a :: ms) w Hwf Hcyc Hops (mem_head a ms)).
-  rewrite (@log_val_randomized te a n (a :: ms) w Hwf Hcyc Hops Hn).
-  rewrite (solve_rand_self encK (te_mech te) a w Hwf Hcyc).
-  by rewrite (solve_randE enc dec (te_mech te) a w n Hwf Hcyc).
-by rewrite (@dmap_split_off G dom R P a (dom n)
-              (fun x w => solve_do enc dec (te_mech te) a x w n) HF).
+  rewrite (@log_val_randomized te a r a (a :: ms) w Hops (mem_head a ms)).
+  rewrite (@log_val_randomized te a r n (a :: ms) w Hops Hn).
+  rewrite (solve_rand_coin_self (te_mech te) w Hwf Hcyc Hiso Hra).
+  by rewrite (solve_rand_coin (te_mech te) w n Hwf Hcyc Hiso Hra).
+have HT : forall (v : dom a) (w w' : context dom),
+    (forall m : Node G, m != r -> w m = w' m) ->
+    solve_do enc dec (te_mech te) a v w n = solve_do enc dec (te_mech te) a v w' n.
+  by move=> v w w' Hoff; exact: (@solve_do_off_iso (te_mech te) a r n v w w' Hwf Hcyc Hiso Hnr Hoff).
+by rewrite (@split_coin (te_mech te) a r _ (fun x w => solve_do enc dec (te_mech te) a x w n) HT).
 Qed.
 
 (* ...so every single column of the table, read on its own, still gives
    the interventional MARGINAL inside each arm *)
-Corollary rand_many_cond_col (te : texperiment dom) (a n : Node G)
+Corollary rand_many_cond_col (te : texperiment dom) (a r n : Node G)
     (k : nat) (ms : k.-tuple (Node G)) (x : dom a) (v : dom n) :
-  G_well_formed G = true -> contains_cycle G = false ->
-  te_ops te = @TRandomize G dom a :: @TMeasure G dom a
+  G_well_formed G = true -> contains_cycle G = false -> isolated r -> r != a ->
+  te_ops te = @TRandomize G dom a r :: @TMeasure G dom a
                 :: map (@TMeasure G dom) ms ->
-  n \in a :: ms -> P a x != 0 ->
+  n \in a :: ms -> n != r -> fdist_alloc (te_mech te) a r x != 0 ->
   cPr (fdist_context P)
       (@outcome_set (elab_exp enc dec te) n v)
       (@outcome_set (elab_exp enc dec te) a x)
   = fdist_do enc dec (te_mech te) P a x n v.
 Proof.
-move=> Hwf Hcyc Hops Hn Hpos.
+move=> Hwf Hcyc Hiso Hra Hops Hn Hnr Hpos.
 apply: (@cPr_outcome_eq (elab_exp enc dec te) a n x v
           (fun z => fdist_do enc dec (te_mech te) P a z n)).
-- by rewrite (@rand_many_fst_law te a k ms Hwf Hcyc Hops).
-- rewrite (@rand_many_pair te a n k ms Hwf Hcyc Hops Hn).
-  by rewrite (@rand_many_fst_law te a k ms Hwf Hcyc Hops).
+- by rewrite (@rand_many_fst_law te a r k ms Hwf Hcyc Hiso Hra Hops).
+- rewrite (@rand_many_pair te a r n k ms Hwf Hcyc Hiso Hra Hops Hn Hnr).
+  by rewrite (@rand_many_fst_law te a r k ms Hwf Hcyc Hiso Hra Hops).
 Qed.
 
 (* SUBSUMPTION.  [rand_full_joint]'s statement, re-derived from the
-   many-column theorem at the one-element list.  Nothing was deleted --
-   the two-column proof stays on record -- but this says the general
-   result really does cover it, rather than merely resembling it. *)
-Example rand_full_joint_is_many (te : texperiment dom) (a n : Node G) :
-  G_well_formed G = true -> contains_cycle G = false ->
-  te_ops te = @TRandomize G dom a :: @TMeasure G dom a
+   many-column theorem at the one-element list. *)
+Example rand_full_joint_is_many (te : texperiment dom) (a r n : Node G) :
+  G_well_formed G = true -> contains_cycle G = false -> isolated r -> r != a ->
+  n != r ->
+  te_ops te = @TRandomize G dom a r :: @TMeasure G dom a
                 :: @TMeasure G dom n :: nil ->
   fdist_log_pair (elab_exp enc dec te) a n
-  = dbind (P a) (fun x => dmap (fun y => (x, y))
-                   (fdist_do enc dec (te_mech te) P a x n)).
+  = dbind (fdist_alloc (te_mech te) a r)
+          (fun x => dmap (fun y => (x, y))
+                      (fdist_do enc dec (te_mech te) P a x n)).
 Proof.
-move=> Hwf Hcyc Hops.
-apply: (@rand_many_pair te a n _ (in_tuple (n :: nil))).
-- exact: Hwf.
-- exact: Hcyc.
-- exact: Hops.
-- by rewrite inE mem_head orbT.
+move=> Hwf Hcyc Hiso Hra Hnr Hops.
+apply: (@rand_many_pair te a r n _ (in_tuple (n :: nil))) => //.
+by rewrite inE mem_head orbT.
 Qed.
-
 
 (* ===================================================================== *)
 (* CONCENTRATION FOR AN ARBITRARY EVENT ABOUT A UNIT                      *)
@@ -1461,12 +1526,13 @@ Qed.
    parameter, so its elaboration is one fixed term and the question does
    not arise. *)
 
-Theorem rand_full_emp_cond_converges (te : texperiment dom) (a n : Node G)
+Theorem rand_full_emp_cond_converges (te : texperiment dom) (a r n : Node G)
     (x : dom a) (y : dom n) (eps delta : R) :
-  G_well_formed G = true -> contains_cycle G = false ->
-  te_ops te = @TRandomize G dom a :: @TMeasure G dom a
+  G_well_formed G = true -> contains_cycle G = false -> isolated r -> r != a ->
+  n != r ->
+  te_ops te = @TRandomize G dom a r :: @TMeasure G dom a
                 :: @TMeasure G dom n :: nil ->
-  0 < eps -> 0 < delta -> 0 < P a x ->
+  0 < eps -> 0 < delta -> 0 < fdist_alloc (te_mech te) a r x ->
   exists N0 : nat, forall N : nat, (N0 <= N)%N ->
     `Pr[ (normr `o ((@emp_cond
               (@outcome_set (elab_exp enc dec te) n y)
@@ -1474,10 +1540,10 @@ Theorem rand_full_emp_cond_converges (te : texperiment dom) (a n : Node G)
            `-cst (fdist_do enc dec (te_mech te) P a x n y))) >= eps ]
     <= delta.
 Proof.
-move=> Hwf Hcyc Hops Heps Hdelta Hx.
-have HB : Pr (fdist_context P) (@outcome_set (elab_exp enc dec te) a x) = P a x.
-  by rewrite Pr_outcome (@rand_full_fst_law te a n Hwf Hcyc Hops).
-rewrite -(@rand_full_cond te a n x y Hwf Hcyc Hops (lt0r_neq0 Hx)).
+move=> Hwf Hcyc Hiso Hra Hnr Hops Heps Hdelta Hx.
+have HB : Pr (fdist_context P) (@outcome_set (elab_exp enc dec te) a x) = fdist_alloc (te_mech te) a r x.
+  by rewrite Pr_outcome (@rand_full_fst_law te a r n Hwf Hcyc Hiso Hra Hops).
+rewrite -(@rand_full_cond te a r n x y Hwf Hcyc Hiso Hra Hnr Hops (lt0r_neq0 Hx)).
 apply: emp_cond_converges => //.
 by rewrite HB.
 Qed.
@@ -1486,12 +1552,13 @@ Qed.
    the whole reported table for arm x is within [eps] of the
    interventional law.  This is the general form of the statement rct3
    gets in [rct3_full_emp_cond_converges_all]. *)
-Theorem rand_full_emp_cond_converges_all (te : texperiment dom) (a n : Node G)
+Theorem rand_full_emp_cond_converges_all (te : texperiment dom) (a r n : Node G)
     (x : dom a) (eps delta : R) :
-  G_well_formed G = true -> contains_cycle G = false ->
-  te_ops te = @TRandomize G dom a :: @TMeasure G dom a
+  G_well_formed G = true -> contains_cycle G = false -> isolated r -> r != a ->
+  n != r ->
+  te_ops te = @TRandomize G dom a r :: @TMeasure G dom a
                 :: @TMeasure G dom n :: nil ->
-  0 < eps -> 0 < delta -> 0 < P a x ->
+  0 < eps -> 0 < delta -> 0 < fdist_alloc (te_mech te) a r x ->
   exists N0 : nat, forall N : nat, (N0 <= N)%N ->
     Pr (fdist_sample N.+1)
        (\bigcup_(y : dom n)
@@ -1500,13 +1567,13 @@ Theorem rand_full_emp_cond_converges_all (te : texperiment dom) (a n : Node G)
                     N (fdist_do enc dec (te_mech te) P a x n y) eps)
     <= delta.
 Proof.
-move=> Hwf Hcyc Hops Heps Hdelta Hx.
-have HB : Pr (fdist_context P) (@outcome_set (elab_exp enc dec te) a x) = P a x.
-  by rewrite Pr_outcome (@rand_full_fst_law te a n Hwf Hcyc Hops).
+move=> Hwf Hcyc Hiso Hra Hnr Hops Heps Hdelta Hx.
+have HB : Pr (fdist_context P) (@outcome_set (elab_exp enc dec te) a x) = fdist_alloc (te_mech te) a r x.
+  by rewrite Pr_outcome (@rand_full_fst_law te a r n Hwf Hcyc Hiso Hra Hops).
 apply: emp_cond_converges_fam => //.
   by rewrite HB.
 move=> y.
-exact: (esym (@rand_full_cond te a n x y Hwf Hcyc Hops (lt0r_neq0 Hx))).
+exact: (esym (@rand_full_cond te a r n x y Hwf Hcyc Hiso Hra Hnr Hops (lt0r_neq0 Hx))).
 Qed.
 
 (* ...and the many-column version: with confidence [1 - delta], EVERY
@@ -1515,12 +1582,13 @@ Qed.
    interventional value, simultaneously.  The union bound costs nothing
    extra here because [emp_cond_bound_fam]'s Chebyshev slack depends only
    on the conditioning arm and [eps], never on which cell. *)
-Theorem rand_many_emp_cond_converges_all (te : texperiment dom) (a : Node G)
+Theorem rand_many_emp_cond_converges_all (te : texperiment dom) (a r : Node G)
     (k : nat) (ms : k.-tuple (Node G)) (x : dom a) (eps delta : R) :
-  G_well_formed G = true -> contains_cycle G = false ->
-  te_ops te = @TRandomize G dom a :: @TMeasure G dom a
+  G_well_formed G = true -> contains_cycle G = false -> isolated r -> r != a ->
+  r \notin ms ->
+  te_ops te = @TRandomize G dom a r :: @TMeasure G dom a
                 :: map (@TMeasure G dom) ms ->
-  0 < eps -> 0 < delta -> 0 < P a x ->
+  0 < eps -> 0 < delta -> 0 < fdist_alloc (te_mech te) a r x ->
   exists N0 : nat, forall N : nat, (N0 <= N)%N ->
     Pr (fdist_sample N.+1)
        (\bigcup_(y : logrec ms)
@@ -1529,13 +1597,13 @@ Theorem rand_many_emp_cond_converges_all (te : texperiment dom) (a : Node G)
                     N (fdist_do_rec (te_mech te) x ms y) eps)
     <= delta.
 Proof.
-move=> Hwf Hcyc Hops Heps Hdelta Hx.
-have HB : Pr (fdist_context P) (@outcome_set (elab_exp enc dec te) a x) = P a x.
-  by rewrite Pr_outcome (@rand_many_fst_law te a k ms Hwf Hcyc Hops).
+move=> Hwf Hcyc Hiso Hra Hms Hops Heps Hdelta Hx.
+have HB : Pr (fdist_context P) (@outcome_set (elab_exp enc dec te) a x) = fdist_alloc (te_mech te) a r x.
+  by rewrite Pr_outcome (@rand_many_fst_law te a r k ms Hwf Hcyc Hiso Hra Hops).
 apply: emp_cond_converges_fam => //.
   by rewrite HB.
 move=> y.
-exact: (esym (@rand_many_cond te a k ms x y Hwf Hcyc Hops (lt0r_neq0 Hx))).
+exact: (esym (@rand_many_cond te a r k ms x y Hwf Hcyc Hiso Hra Hms Hops (lt0r_neq0 Hx))).
 Qed.
 
 
@@ -1710,33 +1778,34 @@ Qed.
 (* ALL ARMS AT ONCE, one outcome column.  [rand_full_emp_cond_converges_all]
    is uniform over outcome values but has one [N0] per arm.  Over every arm
    with positive allocation mass at once:
-       Pr( ∃ x, P_a(x) > 0.  ∃ y.  |emp_cond(y | x) − P(n = y | do(a := x))| ≥ ε )
+       Pr( ∃ x, Q_a(x) > 0.  ∃ y.  |emp_cond(y | x) − P(n = y | do(a := x))| ≥ ε )
          ≤  #|dom a| · δ *)
 Theorem rand_full_emp_cond_converges_all_arms (te : texperiment dom)
-    (a n : Node G) (eps delta : R) :
-  G_well_formed G = true -> contains_cycle G = false ->
-  te_ops te = @TRandomize G dom a :: @TMeasure G dom a
+    (a r n : Node G) (eps delta : R) :
+  G_well_formed G = true -> contains_cycle G = false -> isolated r -> r != a ->
+  n != r ->
+  te_ops te = @TRandomize G dom a r :: @TMeasure G dom a
                 :: @TMeasure G dom n :: nil ->
   0 < eps -> 0 < delta ->
   exists N0 : nat, forall N : nat, (N0 <= N)%N ->
     Pr (fdist_sample N.+1)
-       (\bigcup_(x in [set x : dom a | 0 < P a x])
+       (\bigcup_(x in [set x : dom a | 0 < fdist_alloc (te_mech te) a r x])
           \bigcup_(y : dom n)
             @cond_off (@outcome_set (elab_exp enc dec te) n y)
                       (@outcome_set (elab_exp enc dec te) a x)
                       N (fdist_do enc dec (te_mech te) P a x n y) eps)
     <= #|dom a|%:R * delta.
 Proof.
-move=> Hwf Hcyc Hops Heps Hdelta.
-have Hsupp : forall x : dom a, x \in [set x : dom a | 0 < P a x] -> 0 < P a x
+move=> Hwf Hcyc Hiso Hra Hnr Hops Heps Hdelta.
+have Hsupp : forall x : dom a, x \in [set x : dom a | 0 < fdist_alloc (te_mech te) a r x] -> 0 < fdist_alloc (te_mech te) a r x
   by move=> x; rewrite inE.
-have [N0 HN0] := @union_converges (dom a) [set x : dom a | 0 < P a x]
+have [N0 HN0] := @union_converges (dom a) [set x : dom a | 0 < fdist_alloc (te_mech te) a r x]
   (fun N x => \bigcup_(y : dom n)
      @cond_off (@outcome_set (elab_exp enc dec te) n y)
                (@outcome_set (elab_exp enc dec te) a x)
                N (fdist_do enc dec (te_mech te) P a x n y) eps) delta
-  (fun x Hx => @rand_full_emp_cond_converges_all te a n x eps delta
-                 Hwf Hcyc Hops Heps Hdelta (Hsupp x Hx)).
+  (fun x Hx => @rand_full_emp_cond_converges_all te a r n x eps delta
+                 Hwf Hcyc Hiso Hra Hnr Hops Heps Hdelta (Hsupp x Hx)).
 exists N0 => N HN.
 apply: (le_trans (HN0 N HN)).
 apply: ler_wpM2r; first exact: ltW.
@@ -1745,33 +1814,34 @@ Qed.
 
 (* ALL ARMS AT ONCE, whole table: every cell of every arm's reported table,
    simultaneously.  Lifts [rand_many_emp_cond_converges_all] the same way:
-       Pr( ∃ x, P_a(x) > 0.  ∃ y ∈ logrec ms.  cell (x, y) off by ε )
+       Pr( ∃ x, Q_a(x) > 0.  ∃ y ∈ logrec ms.  cell (x, y) off by ε )
          ≤  #|dom a| · δ *)
 Theorem rand_many_emp_cond_converges_all_arms (te : texperiment dom)
-    (a : Node G) (k : nat) (ms : k.-tuple (Node G)) (eps delta : R) :
-  G_well_formed G = true -> contains_cycle G = false ->
-  te_ops te = @TRandomize G dom a :: @TMeasure G dom a
+    (a r : Node G) (k : nat) (ms : k.-tuple (Node G)) (eps delta : R) :
+  G_well_formed G = true -> contains_cycle G = false -> isolated r -> r != a ->
+  r \notin ms ->
+  te_ops te = @TRandomize G dom a r :: @TMeasure G dom a
                 :: map (@TMeasure G dom) ms ->
   0 < eps -> 0 < delta ->
   exists N0 : nat, forall N : nat, (N0 <= N)%N ->
     Pr (fdist_sample N.+1)
-       (\bigcup_(x in [set x : dom a | 0 < P a x])
+       (\bigcup_(x in [set x : dom a | 0 < fdist_alloc (te_mech te) a r x])
           \bigcup_(y : logrec ms)
             @cond_off (@record_set (elab_exp enc dec te) k ms y)
                       (@outcome_set (elab_exp enc dec te) a x)
                       N (fdist_do_rec (te_mech te) x ms y) eps)
     <= #|dom a|%:R * delta.
 Proof.
-move=> Hwf Hcyc Hops Heps Hdelta.
-have Hsupp : forall x : dom a, x \in [set x : dom a | 0 < P a x] -> 0 < P a x
+move=> Hwf Hcyc Hiso Hra Hms Hops Heps Hdelta.
+have Hsupp : forall x : dom a, x \in [set x : dom a | 0 < fdist_alloc (te_mech te) a r x] -> 0 < fdist_alloc (te_mech te) a r x
   by move=> x; rewrite inE.
-have [N0 HN0] := @union_converges (dom a) [set x : dom a | 0 < P a x]
+have [N0 HN0] := @union_converges (dom a) [set x : dom a | 0 < fdist_alloc (te_mech te) a r x]
   (fun N x => \bigcup_(y : logrec ms)
      @cond_off (@record_set (elab_exp enc dec te) k ms y)
                (@outcome_set (elab_exp enc dec te) a x)
                N (fdist_do_rec (te_mech te) x ms y) eps) delta
-  (fun x Hx => @rand_many_emp_cond_converges_all te a k ms x eps delta
-                 Hwf Hcyc Hops Heps Hdelta (Hsupp x Hx)).
+  (fun x Hx => @rand_many_emp_cond_converges_all te a r k ms x eps delta
+                 Hwf Hcyc Hiso Hra Hms Hops Heps Hdelta (Hsupp x Hx)).
 exists N0 => N HN.
 apply: (le_trans (HN0 N HN)).
 apply: ler_wpM2r; first exact: ltW.

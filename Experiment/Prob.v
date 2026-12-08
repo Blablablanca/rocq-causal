@@ -76,6 +76,15 @@ Lemma dmap_dbind {R : realType} {A B C : finType} (g : B -> C)
   dmap g (dbind P k) = dbind P (fun a => dmap g (k a)).
 Proof. by rewrite /dmap /dbind /fdistmap fdistbindA. Qed.
 
+(* binding a pushforward is binding the original through the map *)
+Lemma dbind_dmap {R : realType} {A B C : finType} (f : A -> B)
+  (P : R.-fdist A) (k : B -> R.-fdist C) :
+  dbind (dmap f P) k = dbind P (fun a => k (f a)).
+Proof.
+rewrite /dmap /dbind /fdistmap fdistbindA.
+by congr fdistbind; apply: boolp.funext => a; rewrite fdist1bind.
+Qed.
+
 (* pairing with a fixed first component and then projecting it away is the
    identity -- the second marginal of a one-armed joint *)
 Lemma dmap_pair_snd {R : realType} {A B : finType} (a : A) (P : R.-fdist B) :
@@ -884,55 +893,225 @@ rewrite (Correctness.semantic_do_self G (elab tF) (ssval a) (@enc a v)
 exact: encK.
 Qed.
 
-(* --- randomizing: the same surgery, read as a do --------------------- *)
+(* --- randomizing (D18): intervene at the allocated coin --------------- *)
 
-(* [solve_rand a] runs the model with a's mechanism replaced by "return
-   your own exogenous slot" -- the typed reading of a [Randomize a] step.
-   Unlike [solve_do] it READS a's noise, and that is the whole difference
-   between the two surgeries: the value a takes is the draw the context
-   already carries. *)
-Definition solve_rand (tF : tgraphfun) (a : Node) (w : context) (n : Node)
+(* the graph a [Randomize a r] step leaves: a cut loose, then r -> a *)
+Definition rand_graph (a r : Node) : graph :=
+  Main.add_edge (ssval r) (ssval a) (Main.remove_incoming (ssval a) G).
+
+(* the coin unit w is allocated: allocation node r's value, read as a
+   value of a.  Its law is the ALLOCATION LAW Q_a (D18, option B):
+       Q_a  =  ( w ↦ alloc w )_# P_U
+   No hypothesis ties dom r to dom a, or r's mechanism to its noise. *)
+Definition alloc (tF : tgraphfun) (a r : Node) (w : context) : dom a :=
+  dec a (Main.eval G (elab tF) (ssval r) (to_assign w)).
+
+(* [solve_rand a r] runs the model after a [Randomize a r] step: a's
+   mechanism reads its one parent, r. *)
+Definition solve_rand (tF : tgraphfun) (a r : Node) (w : context) (n : Node)
   : dom n :=
-  dec n (Main.eval G (Main.randomize_graphfun (ssval a) (elab tF))
+  dec n (Main.eval (rand_graph a r) (Main.randomize_graphfun (ssval a) (elab tF))
            (ssval n) (to_assign w)).
 
-(* L1, THE TYPED RANDOMIZE/DO BRIDGE.  Randomizing a and solving is
-   intervening on a at the value a's own slot happens to hold.  The
-   per-unit content is [Correctness.randomize_semantic_do], already
-   general in the graph; the only gap was bookkeeping, since that theorem
-   writes the draw at the HEAD of the exogenous list while the typed layer
-   hands over [to_assign w], which already maps a to the same value.
-   [Correctness.find_value_cons_redundant] closes it, and needs no
-   hypothesis: the engine reads the assignment only through
-   [get_assigned_value], which takes the first match. *)
-Lemma solve_randE (tF : tgraphfun) (a : Node) (w : context) (n : Node) :
-  G_well_formed G = true -> contains_cycle G = false ->
-  @solve_rand tF a w n = @solve_do tF a (w a) w n.
+(* [parent_assignments_eval] for any well-formed acyclic graph, not just G *)
+Lemma parent_assignments_eval_in (G0 : graph) (g : @graphfun nat)
+    (U : assignments nat) (L : nodes) (Pv : assignments nat) :
+  G_well_formed G0 = true -> contains_cycle G0 = false ->
+  is_assignment_for U (nodes_in_graph G0) = true ->
+  (forall u, In u L -> node_in_graph u G0 = true) ->
+  find_values G0 g L U [::] = Some Pv ->
+  forall (L' : nodes) (pa : list nat),
+    (forall m, In m L' -> In m L) ->
+    get_parent_assignments Pv L' = Some pa ->
+    pa = [seq Main.eval G0 g m U | m <- L'].
 Proof.
-move=> Hwf Hcyc.
-have Hred : find_value G (Main.randomize_graphfun (ssval a) (elab tF))
-              (ssval n) (to_assign w) nil
-            = Main.semantic_do (ssval a) (@enc a (w a)) G (elab tF)
-                (ssval n) (to_assign w).
-  rewrite -(Correctness.find_value_cons_redundant _ _ _ _ _ _ _
-              (to_assign_get w a)).
-  apply: Correctness.randomize_semantic_do.
-  - exact: Hwf.
-  - exact: Hcyc.
+move=> Hwf Hcyc HU HL Hfvs; elim=> [|h t IH] pa Hsub /=; first by case=> <-.
+case Hh: (get_assigned_value Pv h) => [x|] //.
+case Ht: (get_parent_assignments Pv t) => [l|] // [<-].
+have Hfv : find_value G0 g h U [::] = Some x.
+  exact: (@find_values_get_assigned_2 nat G0 g L U [::] Pv x h
+            (conj Hwf (conj Hcyc HU))
+            (conj Hfvs (conj (Hsub h (or_introl erefl)) HL)) Hh).
+rewrite /Main.eval Hfv (IH l) // => m Hm.
+by apply: Hsub; right.
+Qed.
+
+(* Intervening at two codes that DECODE to the same value of a changes no
+   typed value.  The nat value of a itself may differ, but every child reads
+   a only through [dec a] (that is what [elab] does), so nothing downstream
+   can tell. *)
+Lemma eval_do_dec (tF : tgraphfun) (a : Node) (c c' : nat) (w : context) (n : Node) :
+  G_well_formed G = true -> contains_cycle G = false ->
+  dec a c = dec a c' ->
+  dec n (Main.eval (Interventions.do (ssval a) G)
+           (Main.do_graphfun (ssval a) c (elab tF)) (ssval n) (to_assign w))
+  = dec n (Main.eval (Interventions.do (ssval a) G)
+           (Main.do_graphfun (ssval a) c' (elab tF)) (ssval n) (to_assign w)).
+Proof.
+move=> Hwf Hcyc Hcc.
+set Gd := Interventions.do (ssval a) G.
+set U := to_assign w.
+have Hwfd : G_well_formed Gd = true by exact: Correctness.G_well_formed_do.
+have Hcycd : contains_cycle Gd = false by exact: Correctness.contains_cycle_do.
+have Hnodes : nodes_in_graph Gd = nodes_in_graph G.
+  by rewrite /Gd Correctness.do_remove_incoming Main.nodes_in_graph_remove_incoming.
+have HUd : is_assignment_for U (nodes_in_graph Gd) = true.
+  by rewrite Hnodes; exact: to_assign_complete.
+have Hin : forall m : Node, node_in_graph (ssval m) Gd = true.
+  by move=> m; apply: Interventions.do_preserves_nodes; exact: node_in_graph_ssval.
+have Hat : forall c0 : nat,
+    Main.eval Gd (Main.do_graphfun (ssval a) c0 (elab tF)) (ssval a) U = c0.
+  move=> c0; rewrite /Main.eval.
+  have := Correctness.semantic_do_self G (elab tF) (ssval a) c0 U Hwf Hcyc
+            (node_in_graph_ssval a) (to_assign_complete w).
+  by rewrite /Main.semantic_do => ->.
+have Hoff : forall x, node_in_graph x Gd = true -> x <> ssval a ->
+    Main.eval Gd (Main.do_graphfun (ssval a) c (elab tF)) x U
+    = Main.eval Gd (Main.do_graphfun (ssval a) c' (elab tF)) x U.
+  apply: (Correctness.parent_induction Gd
+            (fun x => x <> ssval a ->
+               Main.eval Gd (Main.do_graphfun (ssval a) c (elab tF)) x U
+               = Main.eval Gd (Main.do_graphfun (ssval a) c' (elab tF)) x U)
+            Hwfd Hcycd).
+  move=> x Hx IH Hxa.
+  have [P1 [HP1 [pa1 [Hpa1 [u1 [Hu1 Hv1]]]]]] :=
+    find_value_evaluates_to_g Gd (Main.do_graphfun (ssval a) c (elab tF)) U x
+      (conj (conj Hwfd Hcycd) (conj HUd Hx)).
+  have [P2 [HP2 [pa2 [Hpa2 [u2 [Hu2 Hv2]]]]]] :=
+    find_value_evaluates_to_g Gd (Main.do_graphfun (ssval a) c' (elab tF)) U x
+      (conj (conj Hwfd Hcycd) (conj HUd Hx)).
+  move: Hu2; rewrite Hu1 => -[Hu2]; subst u2.
+  have HL : forall u, In u (find_parents x Gd) -> node_in_graph u Gd = true
+    by move=> u; exact: parents_in_graph.
+  have Hpa1' := parent_assignments_eval_in Hwfd Hcycd HUd HL HP1
+                  (fun m Hm => Hm) (esym Hpa1).
+  have Hpa2' := parent_assignments_eval_in Hwfd Hcycd HUd HL HP2
+                  (fun m Hm => Hm) (esym Hpa2).
+  rewrite /Main.eval Hv1 Hv2 Hpa1' Hpa2'.
+  have Hxa' : (x =? ssval a)%coq_nat = false by apply/PeanoNat.Nat.eqb_neq.
+  rewrite /Main.do_graphfun Hxa' /elab.
+  case E: (o_node x) => [nd|] //.
+  have Hnd := o_node_ssval E.
+  have Hps : find_parents (ssval nd) G = find_parents x Gd.
+    rewrite Hnd /Gd Correctness.do_remove_incoming.
+    by rewrite Main.find_parents_remove_incoming_neq.
+  congr (enc nd (tF nd _ _)).
+  apply: functional_extensionality_dep => p.
+  apply: functional_extensionality_dep => Hp.
+  have Hpin : ssval p \in find_parents x Gd by rewrite -Hps.
+  rewrite Hps !nth_default_map_index //.
+  case: (eqVneq p a) => [Epa|Hpa]; first by subst p; rewrite !Hat.
+  congr (dec p _); apply: IH; first exact: mem_In.
+  by move=> E'; move/eqP: Hpa; apply; apply: val_inj.
+case: (eqVneq n a) => [Ena|Hna]; first by subst n; rewrite !Hat.
+have Hna' : ssval n <> ssval a by move=> E'; move/eqP: Hna; apply; apply: val_inj.
+by rewrite (Hoff _ (Hin n) Hna').
+Qed.
+
+(* L1, THE TYPED RANDOMIZE/DO BRIDGE (D18).  Randomizing a with the coin of
+   a parentless allocation node r and solving is intervening on a at the
+   coin that unit was allocated.  The per-unit content is
+   [Correctness.randomize_semantic_do]; [eval_do_dec] bridges the nat coin
+   to its typed reading. *)
+Lemma solve_randE (tF : tgraphfun) (a r : Node) (w : context) (n : Node) :
+  G_well_formed G = true -> contains_cycle G = false ->
+  r != a -> (forall u, ~ In (u, ssval r) (snd G)) ->
+  @solve_rand tF a r w n = @solve_do tF a (alloc tF a r w) w n.
+Proof.
+move=> Hwf Hcyc Hra Hno.
+have Hra' : ssval r <> ssval a by move=> E; move/eqP: Hra; apply; apply: val_inj.
+rewrite /solve_rand /rand_graph solve_doE.
+have -> : Main.eval (Main.add_edge (ssval r) (ssval a) (Main.remove_incoming (ssval a) G))
+            (Main.randomize_graphfun (ssval a) (elab tF)) (ssval n) (to_assign w)
+          = Main.eval (Interventions.do (ssval a) G)
+              (Main.do_graphfun (ssval a)
+                 (Main.eval G (elab tF) (ssval r) (to_assign w)) (elab tF))
+              (ssval n) (to_assign w).
+  rewrite {1}/Main.eval (Correctness.randomize_semantic_do G (elab tF) (ssval a) (ssval r)
+             (ssval n) (to_assign w)) //.
+  - exact: node_in_graph_ssval.
   - exact: node_in_graph_ssval.
   - exact: to_assign_complete.
   - exact: node_in_graph_ssval.
-rewrite /solve_rand /solve_do /Main.eval Hred.
-by case: (Main.semantic_do _ _ _ _ _ _).
+apply: eval_do_dec => //.
+by rewrite /alloc encK.
 Qed.
 
-(* ...so the randomized node logs its own draw *)
-Lemma solve_rand_self (tF : tgraphfun) (a : Node) (w : context) :
+(* ...so the randomized node logs its allocated coin *)
+Lemma solve_rand_self (tF : tgraphfun) (a r : Node) (w : context) :
   G_well_formed G = true -> contains_cycle G = false ->
-  @solve_rand tF a w a = w a.
+  r != a -> (forall u, ~ In (u, ssval r) (snd G)) ->
+  @solve_rand tF a r w a = alloc tF a r w.
 Proof.
-move=> Hwf Hcyc; rewrite (solve_randE tF a w a Hwf Hcyc).
-exact: (@solve_do_self tF a (w a) w Hwf Hcyc).
+move=> Hwf Hcyc Hra Hno; rewrite (solve_randE tF w a Hwf Hcyc Hra Hno).
+exact: (@solve_do_self tF a (alloc tF a r w) w Hwf Hcyc).
+Qed.
+
+(* the coin, as a function of r's slot: r's mechanism applied to its noise
+   with no parents, read as a value of a.  This is the map that pushes P_r
+   to the allocation law:  Q_a = coin_# P_r. *)
+Definition coin (tF : tgraphfun) (a r : Node) (x : dom r) : dom a :=
+  dec a (elab tF (ssval r) (enc r x, [::])).
+
+Lemma alloc_coin (tF : tgraphfun) (a r : Node) (w : context) :
+  G_well_formed G = true -> contains_cycle G = false ->
+  (forall u, ~ In (u, ssval r) (snd G)) ->
+  alloc tF a r w = @coin tF a r (w r).
+Proof.
+move=> Hwf Hcyc Hno.
+have Hp : find_parents (ssval r) G = [::] by exact: Correctness.find_parents_parentless.
+have [P1 [_ [pa1 [Hpa1 [u1 [Hu1 Hv1]]]]]] :=
+  find_value_evaluates_to_g G (elab tF) (to_assign w) (ssval r)
+    (conj (conj Hwf Hcyc) (conj (to_assign_complete w) (node_in_graph_ssval r))).
+move: Hpa1; rewrite Hp /= => -[Ep1]; subst pa1.
+move: Hu1; rewrite to_assign_get => -[Eu1]; subst u1.
+by rewrite /alloc /coin /Main.eval Hv1.
+Qed.
+
+(* the coin depends on r's slot alone: r has no parents *)
+Lemma alloc_slot (tF : tgraphfun) (a r : Node) (w w' : context) :
+  G_well_formed G = true -> contains_cycle G = false ->
+  (forall u, ~ In (u, ssval r) (snd G)) ->
+  w r = w' r -> alloc tF a r w = alloc tF a r w'.
+Proof.
+move=> Hwf Hcyc Hno Hw.
+have Hp : find_parents (ssval r) G = [::] by exact: Correctness.find_parents_parentless.
+have [P1 [_ [pa1 [Hpa1 [u1 [Hu1 Hv1]]]]]] :=
+  find_value_evaluates_to_g G (elab tF) (to_assign w) (ssval r)
+    (conj (conj Hwf Hcyc) (conj (to_assign_complete w) (node_in_graph_ssval r))).
+have [P2 [_ [pa2 [Hpa2 [u2 [Hu2 Hv2]]]]]] :=
+  find_value_evaluates_to_g G (elab tF) (to_assign w') (ssval r)
+    (conj (conj Hwf Hcyc) (conj (to_assign_complete w') (node_in_graph_ssval r))).
+move: Hpa1 Hpa2; rewrite Hp /= => -[Ep1] -[Ep2]; subst pa1 pa2.
+move: Hu1 Hu2; rewrite !to_assign_get Hw => -[Eu1] -[Eu2]; subst u1 u2.
+by rewrite /alloc /Main.eval Hv1 Hv2.
+Qed.
+
+(* the intervened model does not read a childless node's slot: r's noise
+   reaches only r *)
+Lemma solve_do_off_childless (tF : tgraphfun) (a r : Node) (v : dom a)
+    (w w' : context) (n : Node) :
+  G_well_formed G = true -> contains_cycle G = false ->
+  (forall u, ~ In (ssval r, u) (snd G)) -> n != r ->
+  (forall m : Node, m != r -> w m = w' m) ->
+  @solve_do tF a v w n = @solve_do tF a v w' n.
+Proof.
+move=> Hwf Hcyc Hno Hnr Hoff.
+have Hnr' : ssval n <> ssval r by move=> E; move/eqP: Hnr; apply; apply: val_inj.
+rewrite /solve_do /Main.semantic_do.
+rewrite (Correctness.find_value_childless_noise _ _ (ssval r) (ssval n)
+           (to_assign w) (to_assign w')) //.
+- exact: Correctness.G_well_formed_do.
+- exact: Correctness.contains_cycle_do.
+- rewrite Correctness.do_remove_incoming Main.nodes_in_graph_remove_incoming.
+  exact: to_assign_complete.
+- rewrite Correctness.do_remove_incoming Main.nodes_in_graph_remove_incoming.
+  exact: to_assign_complete.
+- exact: to_assign_agree_off.
+- move=> u Hu; apply: (Hno u).
+  move: Hu; rewrite Correctness.do_remove_incoming /Main.remove_incoming /=.
+  by move=> /Correctness.In_remove_edges_into [].
+- apply: Interventions.do_preserves_nodes; exact: node_in_graph_ssval.
 Qed.
 
 End Boundary.
@@ -947,6 +1126,9 @@ Arguments upd_fix {G dom} a x w.
 (* [a] appears in [v]'s type, so the auto-implicit rule would hide it;
    both stay explicit, as [solve]'s arguments do. *)
 Arguments solve_do {G dom} enc dec tF a v w n.
+Arguments coin {G dom} enc dec tF a r x.
+Arguments alloc {G dom} enc dec tF a r w.
+Arguments solve_rand {G dom} enc dec tF a r w n.
 
 (* generic codes for any finType (lemma-world: [enum] does not compute;
    hand-write codes when an example must run by reflexivity) *)
@@ -1029,37 +1211,41 @@ Definition n2o (m : nat) : outcome :=
 Definition G3 : graph := Main.dag Main.G_3.
 
 (* per-node domains: a direct match on the raw node id, which both reduces
-   on literals and scales to any number of branches for free. *)
+   on literals and scales to any number of branches for free.  Node 4 is
+   the allocation node; its coin is a treatment. *)
 Definition dom_3 (n : Node G3) : finType :=
-  match ssval n with 1 => treatment | 2 => outcome | _ => age end.
+  match ssval n with 1 => treatment | 2 => outcome | 4 => treatment | _ => age end.
 
 Definition enc_3 (n : Node G3) : dom_3 n -> nat :=
   match ssval n as v
     return (Finite.sort
-              (match v with 1 => treatment | 2 => outcome | _ => age end)
+              (match v with 1 => treatment | 2 => outcome | 4 => treatment | _ => age end)
             -> nat)
-  with 1 => t2n | 2 => o2n | _ => a2n end.
+  with 1 => t2n | 2 => o2n | 4 => t2n | _ => a2n end.
 
 Definition dec_3 (n : Node G3) (m : nat) : dom_3 n :=
   match ssval n as v
     return Finite.sort
-             (match v with 1 => treatment | 2 => outcome | _ => age end)
-  with 1 => n2t m | 2 => n2o m | _ => n2a m end.
+             (match v with 1 => treatment | 2 => outcome | 4 => treatment | _ => age end)
+  with 1 => n2t m | 2 => n2o m | 4 => n2t m | _ => n2a m end.
 
-(* the codes satisfy the boundary contract, all 2+4+3 values round-trip *)
+(* the codes satisfy the boundary contract, all 2+4+3+2 values round-trip *)
 Example enc_3K : forall n : Node G3, cancel (@enc_3 n) (@dec_3 n).
-Proof. by move=> [[|[|[|v]]] pf] x; case: x. Qed.
+Proof. by move=> [[|[|[|[|[|v]]]]] pf] x; case: x. Qed.
 
-(* G3's nodes, named once: X treatment, Y response, Z confounder *)
+(* G3's nodes, named once: X treatment, Y response, Z confounder, A the
+   allocation node holding X's coin *)
 Definition x3 : Node G3 := @SeqSub _ (nodes_in_graph G3) 1 isT.
 Definition y3 : Node G3 := @SeqSub _ (nodes_in_graph G3) 2 isT.
 Definition z3 : Node G3 := @SeqSub _ (nodes_in_graph G3) 3 isT.
+Definition a3 : Node G3 := @SeqSub _ (nodes_in_graph G3) 4 isT.
 
 (* the typed mechanisms.  Parents are read BY NODE: [pa z3 isT] is Z's
    value no matter where the edge list happens to put Z among the
    parents, so reordering the edges of G3 cannot change what these
-   mechanisms mean.  Ids other than 1..3 cannot occur in a run (no
-   membership proof); the catch-all echoes the noise. *)
+   mechanisms mean.  The allocation node A (4) echoes its coin.  Ids other
+   than 1..4 cannot occur in a run (no membership proof); the catch-all
+   echoes the noise. *)
 Definition tF_3 : tgraphfun dom_3 :=
   fun n =>
     match n return tnodefun dom_3 n with
@@ -1078,6 +1264,7 @@ Definition tF_3 : tgraphfun dom_3 :=
                   | placebo, _     => same
                   end
          | 3 => fun _ => fun (u : age) _ => u
+         | 4 => fun _ => fun (u : treatment) _ => u
          | _ => fun _ => fun u _ => u
          end) pf
     end.
@@ -1094,19 +1281,19 @@ Proof. exact: elab_compatible. Qed.
 
 (* a young unit: Z=young, so X=placebo, so Y=same (code 1) *)
 Example g3_run_young :
-  find_value G3 g3_typed 2 ((1, 0) :: (2, 0) :: (3, 0) :: nil)%N nil
+  find_value G3 g3_typed 2 ((1, 0) :: (2, 0) :: (3, 0) :: (4, 0) :: nil)%N nil
   = Some 1%N.
 Proof. reflexivity. Qed.
 
 (* an old unit: Z=old, so X=drug -- the confounding in action ... *)
 Example g3_run_old_treated :
-  find_value G3 g3_typed 1 ((1, 0) :: (2, 0) :: (3, 2) :: nil)%N nil
+  find_value G3 g3_typed 1 ((1, 0) :: (2, 0) :: (3, 2) :: (4, 0) :: nil)%N nil
   = Some 1%N.
 Proof. reflexivity. Qed.
 
 (* ... and Y=better (code 2) *)
 Example g3_run_old :
-  find_value G3 g3_typed 2 ((1, 0) :: (2, 0) :: (3, 2) :: nil)%N nil
+  find_value G3 g3_typed 2 ((1, 0) :: (2, 0) :: (3, 2) :: (4, 0) :: nil)%N nil
   = Some 2%N.
 Proof. reflexivity. Qed.
 
@@ -1500,10 +1687,11 @@ Variable R : realType.
 
 Definition P_3 (n : Node G3) : R.-fdist (dom_3 n) :=
   match ssval n as v
-    return R.-fdist (match v with 1 => treatment | 2 => outcome | _ => age end)
+    return R.-fdist (match v with 1 => treatment | 2 => outcome | 4 => treatment | _ => age end)
   with
   | 1 => dret placebo          (* X's noise: ignored by X's mechanism *)
   | 2 => dret worse            (* Y's noise: ignored by Y's mechanism *)
+  | 4 => dret placebo          (* A's coin: a point mass, as X's slot was before D18 *)
   | _ => dunif card_age        (* Z: age drawn uniformly *)
   end.
 

@@ -7,7 +7,7 @@ From Experiment Require Import Main.
 Import ListNotations.
 
 (* =====================================================================
-   "randomize n r" correctness
+   Surgery facts, and "randomize n r" correctness
    ===================================================================== *)
 
 Lemma do_remove_incoming : forall (n : node) (G : graph),
@@ -112,25 +112,6 @@ Proof.
     + exact Hp.
 Qed.
 
-Lemma randomize_value_at_n : forall (V : nodes) (E : edges) (g : @graphfun nat)
-    (n : node) (v : nat) (U : assignments nat),
-  G_well_formed (V, E) = true ->
-  contains_cycle (V, E) = false ->
-  member n V = true ->
-  is_assignment_for U V = true ->
-  find_value (V, E) (randomize_graphfun n g) n ((n, v) :: U) [] = Some v.
-Proof.
-  intros V E g n v U Hwf Hcyc Hn HU.
-  assert (HUn: is_assignment_for ((n, v) :: U) (nodes_in_graph (V, E)) = true).
-  { simpl. apply is_assignment_for_cat. exact HU. }
-  assert (HnG: node_in_graph n (V, E) = true) by (simpl; exact Hn).
-  destruct (find_value_evaluates_to_g (V, E) (randomize_graphfun n g) ((n, v) :: U) n
-              (conj (conj Hwf Hcyc) (conj HUn HnG)))
-    as [P [HP [pa [Hpa [unobs [Hunobs Hval]]]]]].
-  simpl in Hunobs. rewrite Nat.eqb_refl in Hunobs. inversion Hunobs. subst unobs.
-  rewrite Hval. unfold randomize_graphfun. rewrite Nat.eqb_refl. unfold f_unobs. reflexivity.
-Qed.
-
 Lemma do_value_at_n : forall (V : nodes) (E : edges) (g : @graphfun nat)
     (n : node) (v : nat) (U : assignments nat),
   G_well_formed (V, E) = true ->
@@ -170,118 +151,6 @@ Proof.
     + reflexivity.
 Qed.
 
-Lemma randomize_do_step : forall (V : nodes) (E : edges) (g : @graphfun nat)
-    (n w : node) (v : nat) (U : assignments nat),
-  G_well_formed (V, E) = true ->
-  contains_cycle (V, E) = false ->
-  member n V = true ->
-  is_assignment_for U V = true ->
-  member w V = true ->
-  w <> n ->
-  (forall p, In p (find_parents w (V, E)) ->
-     find_value (V, E) (randomize_graphfun n g) p ((n, v) :: U) []
-     = find_value (do n (V, E)) (do_graphfun n v g) p U []) ->
-  find_value (V, E) (randomize_graphfun n g) w ((n, v) :: U) []
-  = find_value (do n (V, E)) (do_graphfun n v g) w U [].
-Proof.
-  intros V E g n w v U Hwf Hcyc Hn HU Hw Hwn Hpar.
-  (* well-formedness bundles: the concrete side stays on the fixed graph (V,E),
-     the spec side is do n (V,E) *)
-  assert (HUn: is_assignment_for ((n, v) :: U) (nodes_in_graph (V, E)) = true).
-  { simpl. apply is_assignment_for_cat. exact HU. }
-  assert (HwG: node_in_graph w (V, E) = true) by (simpl; exact Hw).
-  assert (HGdwf: G_well_formed (do n (V, E)) = true) by (apply G_well_formed_do; auto).
-  assert (HGdcyc: contains_cycle (do n (V, E)) = false) by (apply contains_cycle_do; auto).
-  assert (HUd: is_assignment_for U (nodes_in_graph (do n (V, E))) = true) by (simpl; exact HU).
-  assert (HwGd: node_in_graph w (do n (V, E)) = true) by (simpl; exact Hw).
-  (* unfold one evaluation step on each side *)
-  destruct (find_value_evaluates_to_g (V, E) (randomize_graphfun n g) ((n, v) :: U) w
-              (conj (conj Hwf Hcyc) (conj HUn HwG)))
-    as [P1 [HP1 [pa1 [Hpa1 [u1 [Hu1 Hval1]]]]]].
-  destruct (find_value_evaluates_to_g (do n (V, E)) (do_graphfun n v g) U w
-              (conj (conj HGdwf HGdcyc) (conj HUd HwGd)))
-    as [P2 [HP2 [pa2 [Hpa2 [u2 [Hu2 Hval2]]]]]].
-  (* the spec side's parent set is the original one *)
-  assert (Hps2: find_parents w (do n (V, E)) = find_parents w (V, E)).
-  { rewrite do_remove_incoming. apply find_parents_remove_incoming_neq. exact Hwn. }
-  rewrite Hps2 in HP2, Hpa2.
-  (* parents evaluate identically *)
-  assert (HPP: Some P1 = Some P2).
-  { rewrite <- HP1. rewrite <- HP2. apply find_values_cross. exact Hpar. }
-  inversion HPP. subst P2.
-  assert (Hpapa: Some pa1 = Some pa2) by (rewrite Hpa1; symmetry; exact Hpa2).
-  inversion Hpapa. subst pa2.
-  (* the unobserved terms agree: the shadowing (n,v) is invisible to w <> n *)
-  assert (Hnw: (n =? w) = false) by (apply Nat.eqb_neq; intros F; apply Hwn; symmetry; exact F).
-  simpl in Hu1. rewrite Hnw in Hu1.
-  rewrite Hu1 in Hu2. inversion Hu2. subst u2.
-  (* the node functions agree *)
-  assert (Hwn': (w =? n) = false) by (apply Nat.eqb_neq; exact Hwn).
-  rewrite Hval1. rewrite Hval2.
-  unfold randomize_graphfun, do_graphfun. rewrite Hwn'.
-  reflexivity.
-Qed.
-
-(* Main theorem *)
-
-Theorem randomize_semantic_do : forall (G : graph) (g : @graphfun nat)
-    (n w : node) (v : nat) (U : assignments nat),
-  G_well_formed G = true ->
-  contains_cycle G = false ->
-  node_in_graph n G = true ->
-  is_assignment_for U (nodes_in_graph G) = true ->
-  node_in_graph w G = true ->
-  find_value G (randomize_graphfun n g) w ((n, v) :: U) [] = semantic_do n v G g w U.
-Proof.
-  intros [V E] g n w v U Hwf Hcyc Hn HU Hw.
-  simpl in Hn, Hw. simpl in HU. unfold semantic_do.
-  destruct (topo_sort_exists_for_acyclic (V, E) (conj Hwf Hcyc)) as [ts Hts].
-  assert (Hmain: forall (i : nat) (w' : node),
-    member w' V = true ->
-    (exists j, index ts w' = Some j /\ j <= i) ->
-    find_value (V, E) (randomize_graphfun n g) w' ((n, v) :: U) []
-    = find_value (do n (V, E)) (do_graphfun n v g) w' U []).
-  { induction i as [| i' IH]; intros w' Hw' [j [Hj Hji]].
-    - (* w' is the first node in topological order: no parents *)
-      assert (Hj0: j = 0) by lia. subst j.
-      assert (Hps: find_parents w' (V, E) = []).
-      { destruct ts as [| h t]; [discriminate Hj |].
-        simpl in Hj. destruct (h =? w') eqn:Hhw.
-        - apply Nat.eqb_eq in Hhw. subst h.
-          apply topo_sort_first_node_no_parents with (ts := t).
-          repeat split; assumption.
-        - destruct (index t w'); discriminate Hj. }
-      destruct (Nat.eq_dec w' n) as [-> | Hwn].
-      + rewrite (randomize_value_at_n V E g n v U); auto.
-        rewrite (do_value_at_n V E g n v U); auto.
-      + apply randomize_do_step; auto.
-        intros p Hp. rewrite Hps in Hp. destruct Hp.
-    - destruct (Nat.eq_dec w' n) as [-> | Hwn].
-      + rewrite (randomize_value_at_n V E g n v U); auto.
-        rewrite (do_value_at_n V E g n v U); auto.
-      + apply randomize_do_step; auto.
-        intros p Hp.
-        assert (HpV: member p V = true).
-        { apply edge_from_parent_to_child in Hp as Hedge.
-          destruct (edge_corresponds_to_nodes_in_well_formed (V, E) p w'
-                      (conj Hwf Hedge)) as [Hp1 _].
-          simpl in Hp1. exact Hp1. }
-        destruct (topo_sort_parents (V, E) w' p ts
-                    (conj Hwf (conj Hcyc Hts)) Hp) as [ip [jw [Hip [Hjw Hlt]]]].
-        rewrite Hj in Hjw. inversion Hjw. subst jw.
-        apply IH; auto.
-        exists ip. split.
-        * symmetry. exact Hip.
-        * lia. }
-  assert (HIn: In w ts).
-  { apply (topo_sort_contains_nodes (V, E) ts Hts w). simpl. exact Hw. }
-  destruct (proj1 (index_exists ts w) HIn) as [j Hj].
-  apply (Hmain j w Hw).
-  exists j. split.
-  - symmetry. exact Hj.
-  - lia.
-Qed.
-
 Lemma filter_idem : forall (A : Type) (p : A -> bool) (l : list A),
   filter p (filter p l) = filter p l.
 Proof.
@@ -295,35 +164,6 @@ Qed.
 Lemma do_idem : forall (n : node) (G : graph), do n (do n G) = do n G.
 Proof.
   intros n [V E]. unfold do, remove_edges_into. f_equal. apply filter_idem.
-Qed.
-
-(* THE SURGERY-INVARIANCE FACT.  Solving the randomized model on the node's
-   ALREADY-CUT graph gives the same value as solving it on the uncut one, so
-   it is sound for [Measure] to read the state's own graph -- which, after a
-   [Randomize], is the cut one.  This is what makes the merged semantics
-   (one step rewriting the graph and the mechanisms together) agree with
-   every value-level theorem proved before the merge.
-
-   No new induction: it is [randomize_semantic_do] instantiated at [do n G],
-   closed by [do_idem]. *)
-Lemma randomize_semantic_do_cut : forall (G : graph) (g : @graphfun nat)
-    (n w : node) (v : nat) (U : assignments nat),
-  G_well_formed G = true ->
-  contains_cycle G = false ->
-  node_in_graph n G = true ->
-  is_assignment_for U (nodes_in_graph G) = true ->
-  node_in_graph w G = true ->
-  find_value (do n G) (randomize_graphfun n g) w ((n, v) :: U) []
-  = semantic_do n v G g w U.
-Proof.
-  intros G g n w v U Hwf Hcyc Hn HU Hw.
-  rewrite (randomize_semantic_do (do n G) g n w v U).
-  - unfold semantic_do. rewrite do_idem. reflexivity.
-  - apply G_well_formed_do. exact Hwf.
-  - apply contains_cycle_do; [exact Hwf | exact Hcyc].
-  - apply do_preserves_nodes. exact Hn.
-  - destruct G as [V E]. exact HU.
-  - apply do_preserves_nodes. exact Hw.
 Qed.
 
 (* The three hypotheses every value-level lemma carries SURVIVE a cut, so
@@ -343,6 +183,178 @@ Proof.
   rewrite <- do_remove_incoming. apply contains_cycle_do; assumption.
 Qed.
 
+(* ---- the D18 wiring: cut n, then add r -> n ---- *)
+
+Lemma count_edge_remove_edges_into_self : forall (n u : node) (E : edges),
+  count_edge (u, n) (remove_edges_into n E) = 0.
+Proof.
+  intros n u E. induction E as [| [hu hv] t IH]; [reflexivity |].
+  unfold remove_edges_into in *. simpl. destruct (hv =? n) eqn:Hhv; simpl.
+  - exact IH.
+  - rewrite Hhv, andb_false_r. exact IH.
+Qed.
+
+Lemma G_well_formed_wire : forall (n r : node) (G : graph),
+  G_well_formed G = true -> node_in_graph n G = true -> node_in_graph r G = true ->
+  G_well_formed (add_edge r n (remove_incoming n G)) = true.
+Proof.
+  intros n r [V E] Hwf Hn Hr.
+  pose proof (G_well_formed_do n (V, E) Hwf) as Hd.
+  unfold do in Hd. unfold add_edge, remove_incoming. cbn [fst snd].
+  simpl in Hn, Hr.
+  unfold G_well_formed in Hd |- *.
+  apply split_and_true in Hd. destruct Hd as [Hd HC].
+  apply split_and_true in Hd. destruct Hd as [HA HB].
+  apply split_and_true. split. apply split_and_true. split.
+  - simpl. rewrite Hr, Hn. exact HA.
+  - exact HB.
+  - simpl. rewrite !Nat.eqb_refl. simpl.
+    rewrite count_edge_remove_edges_into_self. simpl.
+    apply forallb_forall. intros [a b] Hab.
+    pose proof Hab as Hab'. apply In_remove_edges_into in Hab'.
+    destruct Hab' as [_ Hbn]. simpl in Hbn.
+    assert (Hnb : (n =? b) = false) by (apply Nat.eqb_neq; intro H; apply Hbn; symmetry; exact H).
+    rewrite Hnb, andb_false_r.
+    exact (forallb_true _ _ (a, b) _ Hab HC).
+Qed.
+
+(* the new edge points INTO n, so a node with no parents keeps none *)
+Lemma is_edge_wire_target : forall (n r a b : node) (V : nodes) (E : edges),
+  r <> n -> (forall u, ~ In (u, r) E) ->
+  is_edge (a, b) (add_edge r n (remove_incoming n (V, E))) = true -> b <> r.
+Proof.
+  intros n r a b V E Hrn Hno H Hb. subst b.
+  unfold add_edge, remove_incoming in H. cbn [fst snd is_edge] in H.
+  apply split_and_true in H. destruct H as [_ Hme].
+  simpl in Hme. apply orb_true_iff in Hme. destruct Hme as [Heq | Hme].
+  - apply split_and_true in Heq. destruct Heq as [_ Hnr].
+    apply Nat.eqb_eq in Hnr. apply Hrn. symmetry. exact Hnr.
+  - apply member_edge_In_equiv in Hme. apply In_remove_edges_into in Hme.
+    destruct Hme as [Hme _]. exact (Hno a Hme).
+Qed.
+
+Lemma is_edge_wire_other : forall (n r a b : node) (V : nodes) (E : edges),
+  a <> r ->
+  is_edge (a, b) (add_edge r n (remove_incoming n (V, E))) = true ->
+  is_edge (a, b) (do n (V, E)) = true.
+Proof.
+  intros n r a b V E Har H.
+  unfold add_edge, remove_incoming in H. cbn [fst snd is_edge] in H. unfold do. cbn [is_edge].
+  apply split_and_true in H. destruct H as [Hab Hme]. rewrite Hab. simpl.
+  simpl in Hme. apply orb_true_iff in Hme. destruct Hme as [Heq | Hme].
+  - apply split_and_true in Heq. destruct Heq as [Hra _].
+    apply Nat.eqb_eq in Hra. exfalso. apply Har. symmetry. exact Hra.
+  - exact Hme.
+Qed.
+
+Lemma dir_path_helper_tail : forall (h : node) (L : nodes) (G : graph),
+  is_dir_path_in_graph_helper (h :: L) G = true -> is_dir_path_in_graph_helper L G = true.
+Proof.
+  intros h [| h' t] G H; [reflexivity |].
+  simpl in H. apply split_and_true in H. exact (proj2 H).
+Qed.
+
+(* along a directed path in the wired graph, r can only come first *)
+Lemma dir_path_wire_no_r : forall (n r : node) (V : nodes) (E : edges) (L : nodes) (h : node),
+  r <> n -> (forall u, ~ In (u, r) E) ->
+  is_dir_path_in_graph_helper (h :: L) (add_edge r n (remove_incoming n (V, E))) = true ->
+  ~ In r L.
+Proof.
+  intros n r V E L. induction L as [| x t IH]; intros h Hrn Hno H Hin.
+  - destruct Hin.
+  - simpl in H. apply split_and_true in H. destruct H as [He Hrest].
+    destruct Hin as [Hx | Hin].
+    + subst x. exact (is_edge_wire_target n r h r V E Hrn Hno He eq_refl).
+    + exact (IH x Hrn Hno Hrest Hin).
+Qed.
+
+Lemma contains_cycle_wire : forall (n r : node) (G : graph),
+  G_well_formed G = true -> contains_cycle G = false ->
+  node_in_graph n G = true -> node_in_graph r G = true -> r <> n ->
+  (forall u, ~ In (u, r) (snd G)) ->
+  contains_cycle (add_edge r n (remove_incoming n G)) = false.
+Proof.
+  intros n r [V E] Hwf Hcyc Hn Hr Hrn Hno. cbn [snd] in Hno.
+  pose proof (G_well_formed_do n (V, E) Hwf) as Hdwf.
+  pose proof (contains_cycle_do n (V, E) Hwf Hcyc) as Hdcyc.
+  apply contains_cycle_false_complete.
+  { apply G_well_formed_wire; assumption. }
+  intros [[u v] l] Hp. unfold is_directed_path_in_graph in Hp.
+  cbn [app] in Hp.
+  pose proof (dir_path_wire_no_r n r V E (l ++ [v]) u Hrn Hno Hp) as Hnr.
+  (* a helper path avoiding r uses only edges of the cut graph *)
+  assert (Hcut : forall L, ~ In r L ->
+            is_dir_path_in_graph_helper L (add_edge r n (remove_incoming n (V, E))) = true ->
+            is_dir_path_in_graph_helper L (do n (V, E)) = true).
+  { intros L HL HLp. apply dir_path_helper_impl with (G1 := add_edge r n (remove_incoming n (V, E))).
+    - intros a b Ha Hab. apply (is_edge_wire_other n r a b V E); [| exact Hab].
+      intro Har. subst a. exact (HL Ha).
+    - exact HLp. }
+  destruct (Nat.eq_dec u r) as [Hur | Hur].
+  - (* the path starts at r; its tail is a path of the cut graph *)
+    subst u.
+    pose proof (Hcut (l ++ [v]) Hnr (dir_path_helper_tail r (l ++ [v]) _ Hp)) as Ht.
+    apply acyclic_path_spec.
+    destruct l as [| h t].
+    + repeat split.
+      * intro Hrv. apply Hnr. left. symmetry. exact Hrv.
+      * intro H. destruct H.
+      * intro H. destruct H.
+      * constructor.
+    + assert (Hht : acyclic_path_2 (h, v, t)).
+      { apply (contains_cycle_false_correct (do n (V, E)) (h, v, t) Hdwf Hdcyc).
+        unfold is_directed_path_in_graph. exact Ht. }
+      apply acyclic_path_spec in Hht. destruct Hht as [Hhv [Hht [Hvt Hnd]]].
+      repeat split.
+      * intro Hrv. apply Hnr. apply in_or_app. right. left. symmetry. exact Hrv.
+      * intro Hin. apply Hnr. apply in_or_app. left. exact Hin.
+      * intros [Hvh | Hin]; [apply Hhv; exact Hvh | exact (Hvt Hin)].
+      * constructor; assumption.
+  - (* the path avoids r altogether *)
+    apply (contains_cycle_false_correct (do n (V, E)) (u, v, l) Hdwf Hdcyc).
+    unfold is_directed_path_in_graph. cbn [app].
+    apply Hcut; [| exact Hp].
+    intros [Hru | Hin]; [apply Hur; exact Hru | exact (Hnr Hin)].
+Qed.
+
+Lemma G_well_formed_wire_aug : forall (n r : node) (ag : aug_graph),
+  G_well_formed (dag ag) = true -> node_in_graph n (dag ag) = true ->
+  node_in_graph r (dag ag) = true ->
+  G_well_formed (dag (wire_aug n r ag)) = true.
+Proof. intros n r ag. unfold wire_aug. cbn [dag]. apply G_well_formed_wire. Qed.
+
+Lemma contains_cycle_wire_aug : forall (n r : node) (ag : aug_graph),
+  G_well_formed (dag ag) = true -> contains_cycle (dag ag) = false ->
+  node_in_graph n (dag ag) = true -> node_in_graph r (dag ag) = true -> r <> n ->
+  (forall u, ~ In (u, r) (snd (dag ag))) ->
+  contains_cycle (dag (wire_aug n r ag)) = false.
+Proof. intros n r ag. unfold wire_aug. cbn [dag]. apply contains_cycle_wire. Qed.
+
+(* allocation nodes stay parentless along a run *)
+Lemma alloc_parentless_cut_aug : forall (n : node) (ag : aug_graph),
+  alloc_parentless ag -> alloc_parentless (cut_aug n ag).
+Proof.
+  intros n ag H r u Hr Hin. unfold cut_aug, remove_incoming in Hin. cbn [dag label_of snd] in *.
+  apply In_remove_edges_into in Hin. exact (H r u Hr (proj1 Hin)).
+Qed.
+
+Lemma alloc_parentless_wire_aug : forall (n r : node) (ag : aug_graph),
+  label_of ag n <> Allocation ->
+  alloc_parentless ag -> alloc_parentless (wire_aug n r ag).
+Proof.
+  intros n r ag Hn H r' u Hr' Hin. unfold wire_aug, add_edge, remove_incoming in Hin.
+  cbn [dag label_of fst snd] in *.
+  destruct Hin as [Heq | Hin].
+  - injection Heq as _ Hnr. subst r'. exact (Hn Hr').
+  - apply In_remove_edges_into in Hin. exact (H r' u Hr' (proj1 Hin)).
+Qed.
+
+Lemma alloc_isolated_parentless : forall (ag : aug_graph),
+  alloc_isolated ag -> alloc_parentless ag.
+Proof.
+  intros ag H r u Hr Hin. destruct (H r u r Hr Hin) as [_ Hrr]. apply Hrr. reflexivity.
+Qed.
+
 (* The whole-run counterpart of [Main.apply_op_total_correct]: the partial
    runner and the total one agree on a whole protocol.  It lives here rather
    than in Main.v precisely because it needs the preservation facts above. *)
@@ -351,62 +363,245 @@ Lemma run_unit_total_correct : forall (p : operations) (U : raw_context)
   G_well_formed (dag (cur_graph st)) = true ->
   contains_cycle (dag (cur_graph st)) = false ->
   is_assignment_for U (nodes_in_graph (dag (cur_graph st))) = true ->
+  alloc_parentless (cur_graph st) ->
   Forall (wf_operation (cur_graph st)) p ->
   run_unit U st p = Some (run_unit_total U st p).
 Proof.
-  induction p as [| op p' IH]; intros U st Hwf Hcyc HU Hops.
+  induction p as [| op p' IH]; intros U st Hwf Hcyc HU Hal Hops.
   - reflexivity.
   - inversion Hops as [| op0 p0 Hop Hp']; subst.
     simpl. rewrite (apply_op_total_correct U st op Hwf Hcyc HU Hop).
-    destruct op as [n v | n | n]; cbn [apply_op_total cur_graph].
+    destruct op as [n v | n r | n]; cbn [apply_op_total cur_graph].
     + apply IH.
       * apply G_well_formed_cut_aug. exact Hwf.
       * apply contains_cycle_cut_aug; assumption.
       * cbn [cur_graph]. rewrite nodes_in_graph_cut_aug. exact HU.
+      * apply alloc_parentless_cut_aug. exact Hal.
       * eapply Forall_impl; [| exact Hp'].
         intros a Ha. apply wf_operation_cut_aug. exact Ha.
-    + apply IH.
-      * apply G_well_formed_cut_aug. exact Hwf.
-      * apply contains_cycle_cut_aug; assumption.
-      * cbn [cur_graph]. rewrite nodes_in_graph_cut_aug. exact HU.
+    + destruct Hop as [Hn [Hr [Hlr Hln]]].
+      assert (Hrn : r <> n) by (intro E; subst r; exact (Hln Hlr)).
+      apply IH.
+      * apply G_well_formed_wire_aug; assumption.
+      * apply contains_cycle_wire_aug; try assumption.
+        intro u. exact (Hal r u Hlr).
+      * cbn [cur_graph]. rewrite nodes_in_graph_wire_aug. exact HU.
+      * apply alloc_parentless_wire_aug; assumption.
       * eapply Forall_impl; [| exact Hp'].
-        intros a Ha. apply wf_operation_cut_aug. exact Ha.
+        intros a Ha. apply wf_operation_wire_aug. exact Ha.
     + apply IH; assumption.
 Qed.
 
-(* [Randomize n] then read: the state's own graph is now cut, and reading
-   [w] off it is still the do-semantics at the drawn value. *)
-Corollary randomize_then_measure : forall (U : assignments nat)
-    (st st' : unit_state) (n w : node) (v : nat),
-  G_well_formed (dag (cur_graph st)) = true ->
-  contains_cycle (dag (cur_graph st)) = false ->
-  node_in_graph n (dag (cur_graph st)) = true ->
-  is_assignment_for U (nodes_in_graph (dag (cur_graph st))) = true ->
-  node_in_graph w (dag (cur_graph st)) = true ->
-  apply_op ((n, v) :: U) st (Randomize n) = Some st' ->
-  find_value (dag (cur_graph st')) (cur_fun st') w ((n, v) :: U) []
-  = semantic_do n v (dag (cur_graph st)) (cur_fun st) w U.
+(* ---- induction along parents ----
+   In an acyclic graph a property holds everywhere once it holds at a node
+   whenever it holds at all of that node's parents.  This is the topological-
+   order induction every value-level proof below needs, stated once. *)
+Lemma parent_induction : forall (G : graph) (P : node -> Prop),
+  G_well_formed G = true -> contains_cycle G = false ->
+  (forall w, node_in_graph w G = true ->
+     (forall p, In p (find_parents w G) -> P p) -> P w) ->
+  forall w, node_in_graph w G = true -> P w.
 Proof.
-  intros U st st' n w v Hwf Hcyc Hn HU Hw Hop.
-  simpl in Hop. inversion Hop. subst st'.
-  cbn [cur_graph cur_fun]. unfold cut_aug. cbn [dag label_of].
-  rewrite <- do_remove_incoming.
-  apply randomize_semantic_do_cut; assumption.
+  intros [V E] P Hwf Hcyc Hstep.
+  destruct (topo_sort_exists_for_acyclic (V, E) (conj Hwf Hcyc)) as [ts Hts].
+  assert (Hmain : forall (i : nat) (w : node), member w V = true ->
+            (exists j, index ts w = Some j /\ j <= i) -> P w).
+  { induction i as [| i' IH]; intros w Hw [j [Hj Hji]];
+      apply Hstep; try (simpl; exact Hw); intros p Hp;
+      destruct (topo_sort_parents (V, E) w p ts (conj Hwf (conj Hcyc Hts)) Hp)
+        as [ip [jw [Hip [Hjw Hlt]]]];
+      rewrite Hj in Hjw; injection Hjw as Hjw; subst jw.
+    - lia.
+    - apply IH.
+      + apply edge_from_parent_to_child in Hp as Hedge.
+        destruct (edge_corresponds_to_nodes_in_well_formed (V, E) p w
+                    (conj Hwf Hedge)) as [Hp1 _].
+        simpl in Hp1. exact Hp1.
+      + exists ip. split; [symmetry; exact Hip | lia]. }
+  intros w Hw. simpl in Hw.
+  assert (HIn : In w ts).
+  { apply (topo_sort_contains_nodes (V, E) ts Hts w). simpl. exact Hw. }
+  destruct (proj1 (index_exists ts w) HIn) as [j Hj].
+  apply (Hmain j w Hw). exists j. split; [symmetry; exact Hj | lia].
+Qed.
+
+Lemma find_parents_no_in_edge : forall (r : node) (V : nodes) (E : edges),
+  (forall u, ~ In (u, r) E) -> find_parents r (V, E) = [].
+Proof.
+  intros r V E Hno.
+  destruct (find_parents r (V, E)) as [| p ps] eqn:H; [reflexivity |].
+  exfalso. assert (Hp : In p (find_parents r (V, E))) by (rewrite H; left; reflexivity).
+  apply edge_from_parent_to_child in Hp. simpl in Hp.
+  apply member_edge_In_equiv in Hp. exact (Hno p Hp).
+Qed.
+
+Lemma find_parents_parentless : forall (r : node) (G : graph),
+  (forall u, ~ In (u, r) (snd G)) -> find_parents r G = [].
+Proof. intros r [V E]. apply find_parents_no_in_edge. Qed.
+
+(* a parentless node is computed from its own noise alone, so two models
+   that give it the same mechanism give it the same value *)
+Lemma find_value_source_agree : forall (G1 G2 : graph) (g1 g2 : @graphfun nat)
+    (U : assignments nat) (r : node),
+  G_well_formed G1 = true -> contains_cycle G1 = false ->
+  G_well_formed G2 = true -> contains_cycle G2 = false ->
+  is_assignment_for U (nodes_in_graph G1) = true ->
+  is_assignment_for U (nodes_in_graph G2) = true ->
+  node_in_graph r G1 = true -> node_in_graph r G2 = true ->
+  find_parents r G1 = [] -> find_parents r G2 = [] ->
+  (forall val, g1 r val = g2 r val) ->
+  find_value G1 g1 r U [] = find_value G2 g2 r U [].
+Proof.
+  intros G1 G2 g1 g2 U r Hwf1 Hcyc1 Hwf2 Hcyc2 HU1 HU2 Hr1 Hr2 Hp1 Hp2 Hg.
+  destruct (find_value_evaluates_to_g G1 g1 U r (conj (conj Hwf1 Hcyc1) (conj HU1 Hr1)))
+    as [P1 [HP1 [pa1 [Hpa1 [u1 [Hu1 Hv1]]]]]].
+  destruct (find_value_evaluates_to_g G2 g2 U r (conj (conj Hwf2 Hcyc2) (conj HU2 Hr2)))
+    as [P2 [HP2 [pa2 [Hpa2 [u2 [Hu2 Hv2]]]]]].
+  rewrite Hp1 in Hpa1. rewrite Hp2 in Hpa2.
+  simpl in Hpa1, Hpa2. injection Hpa1 as Hpa1. injection Hpa2 as Hpa2. subst pa1 pa2.
+  rewrite Hu1 in Hu2. injection Hu2 as Hu2. subst u2.
+  rewrite Hv1, Hv2, Hg. reflexivity.
+Qed.
+
+(* THE RANDOMIZE/DO BRIDGE (D18).  Randomizing n with the coin of a
+   parentless node r and then solving is intervening on n at the value r
+   takes.  Each unit's run is deterministic: randomize is intervene, at the
+   value that unit was allocated. *)
+Theorem randomize_semantic_do : forall (G : graph) (g : @graphfun nat)
+    (n r w : node) (U : assignments nat),
+  G_well_formed G = true -> contains_cycle G = false ->
+  node_in_graph n G = true -> node_in_graph r G = true -> r <> n ->
+  (forall u, ~ In (u, r) (snd G)) ->
+  is_assignment_for U (nodes_in_graph G) = true ->
+  node_in_graph w G = true ->
+  find_value (add_edge r n (remove_incoming n G)) (randomize_graphfun n g) w U []
+  = semantic_do n (eval G g r U) G g w U.
+Proof.
+  intros [V E] g n r w U Hwf Hcyc Hn Hr Hrn Hno HU Hw. cbn [snd] in Hno.
+  unfold semantic_do.
+  set (G1 := add_edge r n (remove_incoming n (V, E))).
+  set (c := eval (V, E) g r U).
+  assert (Hwf1 : G_well_formed G1 = true) by (apply G_well_formed_wire; assumption).
+  assert (Hcyc1 : contains_cycle G1 = false) by (apply contains_cycle_wire; assumption).
+  assert (Hwf2 : G_well_formed (do n (V, E)) = true) by (apply G_well_formed_do; exact Hwf).
+  assert (Hcyc2 : contains_cycle (do n (V, E)) = false) by (apply contains_cycle_do; assumption).
+  assert (HU1 : is_assignment_for U (nodes_in_graph G1) = true) by exact HU.
+  assert (HU2 : is_assignment_for U (nodes_in_graph (do n (V, E))) = true) by exact HU.
+  revert w Hw.
+  apply (parent_induction G1 (fun x => find_value G1 (randomize_graphfun n g) x U []
+           = find_value (do n (V, E)) (do_graphfun n c g) x U []) Hwf1 Hcyc1).
+  intros x Hx IH.
+  assert (Hx2 : node_in_graph x (do n (V, E)) = true) by exact Hx.
+  destruct (find_value_evaluates_to_g G1 (randomize_graphfun n g) U x
+              (conj (conj Hwf1 Hcyc1) (conj HU1 Hx)))
+    as [P1 [HP1 [pa1 [Hpa1 [u1 [Hu1 Hv1]]]]]].
+  rewrite Hv1.
+  destruct (Nat.eq_dec x n) as [-> | Hxn].
+  - (* the randomized node takes the value of its one parent, r *)
+    simpl in Hn, HU.
+    rewrite (do_value_at_n V E g n c U Hwf Hcyc Hn HU).
+    unfold randomize_graphfun. rewrite Nat.eqb_refl. unfold f_parent. cbn [fst snd].
+    unfold G1 in HP1, Hpa1. rewrite find_parents_wire_self in HP1, Hpa1.
+    (* r reads the same in all three models *)
+    assert (Hr1 : find_value G1 (randomize_graphfun n g) r U []
+                  = find_value (do n (V, E)) (do_graphfun n c g) r U [])
+      by (apply IH; unfold G1; rewrite find_parents_wire_self; left; reflexivity).
+    assert (Hr2 : find_value (do n (V, E)) (do_graphfun n c g) r U []
+                  = find_value (V, E) g r U []).
+    { assert (Hrd : node_in_graph r (do n (V, E)) = true) by (apply do_preserves_nodes; exact Hr).
+      assert (Hp0 : find_parents r (V, E) = []) by (apply find_parents_no_in_edge; exact Hno).
+      assert (Hpd : find_parents r (do n (V, E)) = []).
+      { rewrite do_remove_incoming, find_parents_remove_incoming_neq by exact Hrn. exact Hp0. }
+      assert (Hg : forall val, do_graphfun n c g r val = g r val).
+      { intro val. unfold do_graphfun.
+        assert (Hrn' : (r =? n) = false) by (apply Nat.eqb_neq; exact Hrn).
+        rewrite Hrn'. reflexivity. }
+      apply find_value_source_agree; assumption. }
+    assert (Hc : find_value (V, E) g r U [] = Some c)
+      by (apply eval_find_value; assumption).
+    rewrite Hr2, Hc in Hr1.
+    simpl in HP1. unfold G1 in Hr1. rewrite Hr1 in HP1.
+    injection HP1 as HP1. subst P1.
+    simpl in Hpa1. rewrite Nat.eqb_refl in Hpa1. injection Hpa1 as Hpa1. subst pa1.
+    reflexivity.
+  - (* every other node: same parents, same noise, same mechanism *)
+    destruct (find_value_evaluates_to_g (do n (V, E)) (do_graphfun n c g) U x
+                (conj (conj Hwf2 Hcyc2) (conj HU2 Hx2)))
+      as [P2 [HP2 [pa2 [Hpa2 [u2 [Hu2 Hv2]]]]]].
+    rewrite Hv2.
+    assert (Hps1 : find_parents x G1 = find_parents x (V, E))
+      by (apply find_parents_wire_neq; exact Hxn).
+    assert (Hps2 : find_parents x (do n (V, E)) = find_parents x (V, E))
+      by (rewrite do_remove_incoming; apply find_parents_remove_incoming_neq; exact Hxn).
+    rewrite Hps1 in HP1, Hpa1, IH. rewrite Hps2 in HP2, Hpa2.
+    assert (HPP : Some P1 = Some P2).
+    { rewrite <- HP1, <- HP2. apply find_values_cross. exact IH. }
+    injection HPP as HPP. subst P2.
+    rewrite <- Hpa1 in Hpa2. injection Hpa2 as Hpa2. subst pa2.
+    rewrite Hu1 in Hu2. injection Hu2 as Hu2. subst u2.
+    assert (Hxn' : (x =? n) = false) by (apply Nat.eqb_neq; exact Hxn).
+    unfold randomize_graphfun, do_graphfun. rewrite Hxn'. reflexivity.
+Qed.
+
+(* the same at the state level, through the total evaluator: after a
+   [Randomize n r] step, every node reads as under do(n := value of r) *)
+Corollary eval_wire_randomize : forall (ag : aug_graph) (g : @graphfun nat)
+    (n r w : node) (U : raw_context),
+  G_well_formed (dag ag) = true -> contains_cycle (dag ag) = false ->
+  node_in_graph n (dag ag) = true -> node_in_graph r (dag ag) = true -> r <> n ->
+  (forall u, ~ In (u, r) (snd (dag ag))) ->
+  is_assignment_for U (nodes_in_graph (dag ag)) = true ->
+  node_in_graph w (dag ag) = true ->
+  eval (dag (wire_aug n r ag)) (randomize_graphfun n g) w U
+  = eval (do n (dag ag)) (do_graphfun n (eval (dag ag) g r U) g) w U.
+Proof.
+  intros ag g n r w U Hwf Hcyc Hn Hr Hrn Hno HU Hw.
+  unfold eval at 1. unfold wire_aug. cbn [dag].
+  rewrite (randomize_semantic_do (dag ag) g n r w U); try assumption.
+  unfold semantic_do, eval. reflexivity.
+Qed.
+
+(* A CHILDLESS node's noise is read by that node alone.  Two exogenous
+   assignments that differ only at r give every OTHER node the same value,
+   because no mechanism but r's own sees r.  This is why the coin of an
+   allocation node (D18) is independent of everything but what it is wired
+   into. *)
+Lemma find_value_childless_noise : forall (G : graph) (g : @graphfun nat)
+    (r x : node) (U1 U2 : assignments nat),
+  G_well_formed G = true -> contains_cycle G = false ->
+  is_assignment_for U1 (nodes_in_graph G) = true ->
+  is_assignment_for U2 (nodes_in_graph G) = true ->
+  (forall k, k <> r -> get_assigned_value U1 k = get_assigned_value U2 k) ->
+  (forall v, ~ In (r, v) (snd G)) ->
+  node_in_graph x G = true -> x <> r ->
+  find_value G g x U1 [] = find_value G g x U2 [].
+Proof.
+  intros G g r x U1 U2 Hwf Hcyc HU1 HU2 Hoff Hno Hx.
+  revert x Hx.
+  apply (parent_induction G (fun x => x <> r -> find_value G g x U1 [] = find_value G g x U2 [])
+           Hwf Hcyc).
+  intros x Hx IH Hxr.
+  destruct (find_value_evaluates_to_g G g U1 x (conj (conj Hwf Hcyc) (conj HU1 Hx)))
+    as [P1 [HP1 [pa1 [Hpa1 [u1 [Hu1 Hv1]]]]]].
+  destruct (find_value_evaluates_to_g G g U2 x (conj (conj Hwf Hcyc) (conj HU2 Hx)))
+    as [P2 [HP2 [pa2 [Hpa2 [u2 [Hu2 Hv2]]]]]].
+  rewrite Hv1, Hv2.
+  assert (HPP : Some P1 = Some P2).
+  { rewrite <- HP1, <- HP2. apply find_values_cross.
+    intros p Hp. apply IH; [exact Hp |].
+    intro Hpr. subst p. apply edge_from_parent_to_child in Hp.
+    destruct G as [V E]. simpl in Hp. apply member_edge_In_equiv in Hp.
+    exact (Hno x Hp). }
+  injection HPP as HPP. subst P2.
+  rewrite <- Hpa1 in Hpa2. injection Hpa2 as Hpa2. subst pa2.
+  rewrite (Hoff x Hxr) in Hu1. rewrite Hu1 in Hu2. injection Hu2 as Hu2. subst u2.
+  reflexivity.
 Qed.
 
 (* three-node example *)
 
-(* Randomize x (node 1) in G_3, injecting the randomizer draw (1, 1) that
-   shadows x's natural noise, on the context with U_z = 1: y evaluates to
-   1 + 1 = 2 on both the concrete (no surgery) and the do(x = 1) sides. *)
-Example rct_G_3_stratum_1 :
-  find_value (dag G_3)
-             (randomize_graphfun 1 g_3) 2 ((1, 1) :: [(1, 0); (2, 0); (3, 1)]) []
-  = semantic_do 1 1 (dag G_3) g_3 2 [(1, 0); (2, 0); (3, 1)].
-Proof. reflexivity. Qed.
-
 Example rct_G_3_stratum_1_value :
-  semantic_do 1 1 (dag G_3) g_3 2 [(1, 0); (2, 0); (3, 1)] = Some 2.
+  semantic_do 1 1 (dag G_3) g_3 2 [(1, 0); (2, 0); (3, 1); (4, 0)] = Some 2.
 Proof. reflexivity. Qed.
 
 (* Syntactic correctness of a simplified RCT *)
@@ -426,55 +621,71 @@ Proof.
   apply member_edge_In_equiv_false in Hni. rewrite Hni. apply andb_false_r.
 Qed.
 
-(* Every edge of the doubly mutilated graph avoids T on both endpoints. *)
-Lemma In_edge_isolate : forall (T : node) (E : edges) (u w : node),
-  In (u, w) (remove_edges_out_of T (remove_edges_into T E)) ->
-  u <> T /\ w <> T.
+(* In the post-experiment graph of an RCT -- T cut, A -> T wired, T's
+   outgoing edges removed for the backdoor check -- the ONLY edge touching T
+   or the allocation node A is A -> T itself, since A touched nothing before. *)
+Lemma wired_edge_touching : forall (T A x y : node) (G : graph),
+  T <> A ->
+  (forall u v, In (u, v) (snd G) -> u <> A /\ v <> A) ->
+  is_edge (x, y) (remove_outgoing T (add_edge A T (remove_incoming T G))) = true ->
+  x = T \/ y = T \/ x = A \/ y = A ->
+  x = A /\ y = T.
 Proof.
-  intros T E u w Hin.
-  unfold remove_edges_out_of in Hin.
-  apply filter_In in Hin. destruct Hin as [Hin HfT].
-  simpl in HfT. apply negb_true_iff in HfT. apply Nat.eqb_neq in HfT.
-  apply In_remove_edges_into in Hin. destruct Hin as [_ HsT].
-  simpl in HsT.
-  split; assumption.
+  intros T A x y [V E] HTA Hiso H Hd. cbn [snd] in Hiso.
+  unfold remove_outgoing, add_edge, remove_incoming in H. cbn [fst snd] in H.
+  apply is_edge_In_edges in H. unfold remove_edges_out_of in H.
+  apply filter_In in H. destruct H as [Hin Hf]. cbn [fst] in Hf.
+  destruct Hin as [Heq | Hin].
+  - injection Heq as Hx Hy. split; symmetry; assumption.
+  - apply In_remove_edges_into in Hin. destruct Hin as [HinE HyT]. cbn [snd] in HyT.
+    apply negb_true_iff in Hf. apply Nat.eqb_neq in Hf.
+    destruct (Hiso x y HinE) as [HxA HyA].
+    exfalso. destruct Hd as [H | [H | [H | H]]]; contradiction.
 Qed.
 
-(* T is an isolated vertex of the doubly mutilated graph: no edge touches it. *)
-Lemma no_edge_touching_isolated : forall (T a b : node) (G : graph),
-  a = T \/ b = T ->
-  is_edge (a, b) (remove_outgoing T (remove_incoming T G)) = false.
+(* Hence no acyclic undirected path joins T to R: it would have to leave T
+   through A, and A leads nowhere else. *)
+Lemma wired_no_TR_path : forall (T A R : node) (G : graph) (l : nodes),
+  T <> A -> R <> A -> T <> R ->
+  (forall u v, In (u, v) (snd G) -> u <> A /\ v <> A) ->
+  is_path_in_graph (T, R, l) (remove_outgoing T (add_edge A T (remove_incoming T G))) = true ->
+  acyclic_path_2 (T, R, l) -> False.
 Proof.
-  intros T a b [V E] Hab.
-  unfold remove_outgoing, remove_incoming. cbn [fst snd].
-  apply not_In_is_edge_false. intro Hin.
-  apply In_edge_isolate in Hin. destruct Hin as [HaT HbT].
-  destruct Hab as [Ha | Hb]; congruence.
-Qed.
-
-(* Hence NO undirected path leaves T at all: its first hop would need an edge
-   touching T in one direction or the other. *)
-Lemma isolated_no_TR_path : forall (T R : node) (G : graph) (l : nodes),
-  is_path_in_graph (T, R, l) (remove_outgoing T (remove_incoming T G)) = true ->
-  False.
-Proof.
-  intros T R G l Hpath.
+  intros T A R G l HTA HRA HTR Hiso Hpath Hacyc.
+  set (G' := remove_outgoing T (add_edge A T (remove_incoming T G))) in Hpath.
+  assert (Hedge : forall x y, is_edge (x, y) G' = true ->
+            x = T \/ y = T \/ x = A \/ y = A -> x = A /\ y = T)
+    by (intros x y; apply wired_edge_touching; assumption).
   unfold is_path_in_graph in Hpath.
   destruct l as [| a l'].
-  - (* l = [] : path list [T; R] *)
-    cbn [app is_path_in_graph_helper] in Hpath.
-    rewrite andb_true_r in Hpath.
-    rewrite (no_edge_touching_isolated T T R G (or_introl eq_refl)) in Hpath.
-    cbn [orb] in Hpath.
-    rewrite (no_edge_touching_isolated T R T G (or_intror eq_refl)) in Hpath.
-    discriminate Hpath.
-  - (* l = a :: l' : first hop is T ~ a *)
-    cbn [app is_path_in_graph_helper] in Hpath.
-    apply andb_prop in Hpath. destruct Hpath as [H1 _].
-    rewrite (no_edge_touching_isolated T T a G (or_introl eq_refl)) in H1.
-    cbn [orb] in H1.
-    rewrite (no_edge_touching_isolated T a T G (or_intror eq_refl)) in H1.
-    discriminate H1.
+  - cbn [app] in Hpath. unfold G' in Hpath. cbn [is_path_in_graph_helper] in Hpath.
+    fold G' in Hpath. rewrite andb_true_r in Hpath.
+    apply orb_true_iff in Hpath. destruct Hpath as [H | H].
+    + destruct (Hedge T R H (or_introl eq_refl)) as [HTA' _]. exact (HTA HTA').
+    + destruct (Hedge R T H (or_intror (or_introl eq_refl))) as [HRA' _]. exact (HRA HRA').
+  - cbn [app] in Hpath.
+    destruct (l' ++ [R]) as [| b rest] eqn:Hl.
+    { destruct l'; discriminate Hl. }
+    unfold G' in Hpath. cbn [is_path_in_graph_helper] in Hpath. fold G' in Hpath.
+    apply andb_prop in Hpath. destruct Hpath as [H1 Hpath].
+    apply andb_prop in Hpath. destruct Hpath as [H2 _].
+    (* first hop: T ~ a forces a = A *)
+    assert (HaA : a = A).
+    { apply orb_true_iff in H1. destruct H1 as [H | H].
+      - destruct (Hedge T a H (or_introl eq_refl)) as [HTA' _]. contradiction.
+      - destruct (Hedge a T H (or_intror (or_introl eq_refl))) as [HaA _]. exact HaA. }
+    subst a.
+    (* second hop: A ~ b forces b = T *)
+    assert (HbT : b = T).
+    { apply orb_true_iff in H2. destruct H2 as [H | H].
+      - destruct (Hedge A b H (or_intror (or_intror (or_introl eq_refl)))) as [_ HbT]. exact HbT.
+      - destruct (Hedge b A H (or_intror (or_intror (or_intror eq_refl)))) as [_ HAT].
+        exfalso. apply HTA. symmetry. exact HAT. }
+    subst b.
+    destruct l' as [| c l''].
+    + injection Hl as HTR'. exact (HTR (eq_sym HTR')).
+    + injection Hl as HcT _. subst c.
+      destruct Hacyc as [_ [HTint _]]. apply HTint. right. left. reflexivity.
 Qed.
 
 (* If no acyclic undirected path joins u and v, they are d-separated given any Z:
@@ -508,38 +719,45 @@ Proof.
   - apply (paths_start_to_end_acyclic u v l G); assumption.
 Qed.
 
+(* D18 respelling.  The old argument was "randomizing T leaves it with no
+   incident edges".  With A -> T wired, T's only edge comes from the
+   allocation node, whose only edge is that one, so no path leaves T and
+   reaches R.  Still the Z = [] case. *)
 Theorem simple_rct_syntactically_correct :
-  forall (G : aug_graph) (F : @graphfun nat) (T R : node),
+  forall (G : aug_graph) (F : @graphfun nat) (T A R : node),
     wf_aug_graph G ->
+    alloc_isolated G ->
     In T (treatment_nodes G) ->             (* T is the treatment node *)
+    In A (nodes_with_label G Allocation) -> (* A holds the coin *)
     In R (response_nodes G) ->              (* R is the response node *)
-    syntactic_backdoor (post_experiment_dag (simple_rct G F T R)) T R [] = true.
+    syntactic_backdoor (post_experiment_dag (simple_rct G F T A R)) T R [] = true.
 Proof.
-  intros G F T R Hwf HT HR.
+  intros G F T A R Hwf Hiso HT HA HR.
   destruct Hwf as [HGwf [HGcyc _]].
-  (* the post-experiment DAG is the intervention surgery on T *)
+  destruct (In_nodes_with_label_inv G Treatment T HT) as [HTin HTl].
+  destruct (In_nodes_with_label_inv G Allocation A HA) as [HAin HAl].
+  destruct (In_nodes_with_label_inv G Response R HR) as [HRin HRl].
+  assert (HTA : T <> A) by (intro E; subst; rewrite HTl in HAl; discriminate HAl).
+  assert (HRA : R <> A) by (intro E; subst; rewrite HRl in HAl; discriminate HAl).
+  assert (HTR : T <> R) by (intro E; subst; rewrite HTl in HRl; discriminate HRl).
+  assert (HAiso : forall u v, In (u, v) (snd (dag G)) -> u <> A /\ v <> A)
+    by (intros u v Huv; exact (Hiso A u v HAl Huv)).
+  assert (HAno : forall u, ~ In (u, A) (snd (dag G)))
+    by (intros u Hu; destruct (HAiso u A Hu) as [_ H]; apply H; reflexivity).
+  assert (Hwfw : G_well_formed (add_edge A T (remove_incoming T (dag G))) = true)
+    by (apply G_well_formed_wire; assumption).
+  assert (Hcycw : contains_cycle (add_edge A T (remove_incoming T (dag G))) = false)
+    by (apply contains_cycle_wire; try assumption; intro E; apply HTA; symmetry; exact E).
   rewrite post_dag_simple_rct.
-  (* the syntactic backdoor check with Z = [] reduces to a single d-separation *)
   unfold syntactic_backdoor.
   cbn [dedup nodup no_descendant_of_b forallb andb].
   apply dsep_bool_of_no_acyclic_path.
-  - (* well-formedness of the doubly mutilated graph *)
-    apply G_well_formed_remove_outgoing.
-    rewrite <- do_remove_incoming.
-    apply G_well_formed_do. exact HGwf.
-  - (* no self loops (from acyclicity) *)
-    apply contains_cycle_no_self_loop.
-    + apply G_well_formed_remove_outgoing.
-      rewrite <- do_remove_incoming.
-      apply G_well_formed_do. exact HGwf.
-    + apply contains_cycle_remove_outgoing.
-      * rewrite <- do_remove_incoming.
-        apply G_well_formed_do. exact HGwf.
-      * rewrite <- do_remove_incoming.
-        apply contains_cycle_do; assumption.
-  - (* T is isolated: no path joins it to R at all *)
-    intros l Hpath _.
-    exact (isolated_no_TR_path T R (dag G) l Hpath).
+  - apply G_well_formed_remove_outgoing. exact Hwfw.
+  - apply contains_cycle_no_self_loop.
+    + apply G_well_formed_remove_outgoing. exact Hwfw.
+    + apply contains_cycle_remove_outgoing; assumption.
+  - intros l Hpath Hacyc.
+    exact (wired_no_TR_path T A R (dag G) l HTA HRA HTR HAiso Hpath Hacyc).
 Qed.
 
 (* =====================================================================
@@ -682,65 +900,6 @@ Corollary semantic_do_self : forall (G : graph) (g : @graphfun nat) (n : node)
 Proof.
   intros [V E] g n v U Hwf Hcyc Hn HU. unfold semantic_do.
   simpl in Hn, HU. apply do_value_at_n; assumption.
-Qed.
-
-(* =====================================================================
-   Surgery invariance for the MERGED semantics
-
-   [Measure] reads the state's OWN graph, which after a [Randomize a] is the
-   cut one; the typed layer's [solve_rand] reads the original.  They agree,
-   because the randomized mechanism ignores its parent list either way -- so
-   merging the graph into the runner changes no logged value, and every
-   value-level theorem proved before the merge still holds.
-
-   No new induction.  Both sides are routed through [semantic_do] at the
-   value a's own slot carries: [find_value_cons_redundant] supplies that
-   value, [randomize_semantic_do] handles the uncut side and
-   [randomize_semantic_do_cut] the cut one.
-   ===================================================================== *)
-
-Lemma eval_cut_randomize : forall (G : graph) (g : @graphfun nat)
-    (a n : node) (U : raw_context),
-  G_well_formed G = true ->
-  contains_cycle G = false ->
-  node_in_graph a G = true ->
-  is_assignment_for U (nodes_in_graph G) = true ->
-  node_in_graph n G = true ->
-  eval (remove_incoming a G) (randomize_graphfun a g) n U
-  = eval G (randomize_graphfun a g) n U.
-Proof.
-  intros G g a n U Hwf Hcyc Ha HU Hn.
-  (* a is in the graph, so the complete context assigns it something *)
-  assert (HIn : In a (nodes_in_graph G)).
-  { apply member_In_equiv. destruct G as [V E]. exact Ha. }
-  assert (Hass : is_assigned U a = true).
-  { apply (forallb_true node (fun x => is_assigned U x) a (nodes_in_graph G) HIn).
-    exact HU. }
-  destruct (get_assigned_value U a) as [v|] eqn:Hv.
-  2: { exfalso. rewrite (proj2 (assigned_is_false nat U a) Hv) in Hass.
-       discriminate Hass. }
-  unfold eval. rewrite <- do_remove_incoming.
-  rewrite <- (find_value_cons_redundant G (randomize_graphfun a g) n a v U nil Hv).
-  rewrite <- (find_value_cons_redundant (do a G) (randomize_graphfun a g) n a v U nil Hv).
-  rewrite (randomize_semantic_do G g a n v U Hwf Hcyc Ha HU Hn).
-  rewrite (randomize_semantic_do_cut G g a n v U Hwf Hcyc Ha HU Hn).
-  reflexivity.
-Qed.
-
-(* the same fact at the state level: a [Randomize a] step's new state reads
-   [n] exactly as the original graph does *)
-Corollary eval_cur_graph_randomize : forall (ag : aug_graph) (g : @graphfun nat)
-    (a n : node) (U : raw_context),
-  G_well_formed (dag ag) = true ->
-  contains_cycle (dag ag) = false ->
-  node_in_graph a (dag ag) = true ->
-  is_assignment_for U (nodes_in_graph (dag ag)) = true ->
-  node_in_graph n (dag ag) = true ->
-  eval (dag (cut_aug a ag)) (randomize_graphfun a g) n U
-  = eval (dag ag) (randomize_graphfun a g) n U.
-Proof.
-  intros ag g a n U Hwf Hcyc Ha HU Hn. unfold cut_aug. cbn [dag].
-  apply eval_cut_randomize; assumption.
 Qed.
 
 (* =====================================================================

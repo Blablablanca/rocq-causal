@@ -15,7 +15,7 @@ Universal Assumptions:
     Unmeasurable restricts observation, not existence.
     - this means we only deal with finite probability. no measure theory.
 5. dag's are finite
-6. (for now) population is finite
+6. the sample is finite (the population is a distribution)
 "
 *)
 
@@ -27,6 +27,8 @@ Inductive node_label : Type :=
   | Treatment
   | Response      (* sometimes a proxy *)
   | Unmeasurable  (* nodes that can't be measured *)
+  | Allocation    (* not a variable of the world: holds the experimenter's
+                     coin for a [Randomize] (D18); can't be measured *)
   | Unlabeled.    (* default label *)
 (* the causal query in an experiment will be list Treatment -> list Response *)
 
@@ -35,6 +37,7 @@ Definition node_label_eqb (r1 r2 : node_label) : bool :=
   | Treatment,          Treatment          => true
   | Response,           Response           => true
   | Unmeasurable,       Unmeasurable       => true
+  | Allocation,         Allocation         => true
   | Unlabeled,          Unlabeled          => true
   | _,                  _                  => false
   end.
@@ -65,13 +68,16 @@ Record aug_graph : Type := mk_aug_graph {
 }.
 
 (* Example: x -> y and x <- z -> y, where x:Treatment, y:Response.
-   Node ids: x = 1, y = 2, z = 3. z is an (unlabeled) confounder of x and y. *)
+   Node ids: x = 1, y = 2, z = 3. z is an (unlabeled) confounder of x and y.
+   Node 4 is an isolated allocation node: it holds the coin for
+   randomizing x (D18), and touches no edge. *)
 Definition G_3 : aug_graph :=
   mk_aug_graph
-    ([1; 2; 3], [(1, 2); (3, 1); (3, 2)])
+    ([1; 2; 3; 4], [(1, 2); (3, 1); (3, 2)])
     (fun n => match n with
               | 1 => Treatment
               | 2 => Response
+              | 4 => Allocation
               | _ => Unlabeled
               end).
 
@@ -145,7 +151,7 @@ Qed.
    entry in RAE_plan.md for the design as far as it was worked out. *)
 Inductive operation : Type :=
   | Intervene (n : node) (v : nat)   (* do(n=v): set n to a specific value *)
-  | Randomize (n : node)             (* RCT: n's value is drawn by the experimenter's coin *)
+  | Randomize (n r : node)           (* RCT: n takes the coin held by allocation node r *)
   | Measure   (n : node).            (* record n's current value into the log *)
 
 
@@ -155,11 +161,21 @@ Definition wf_operation (ag : aug_graph) (op : operation) : Prop :=
   match op with
   | Intervene n v =>
       node_in_graph n (dag ag) = true
-  | Randomize n =>
-      node_in_graph n (dag ag) = true
+  | Randomize n r =>
+      node_in_graph n (dag ag) = true /\ node_in_graph r (dag ag) = true
+      /\ label_of ag r = Allocation /\ label_of ag n <> Allocation
   | Measure n =>
       node_in_graph n (dag ag) = true /\ label_of ag n <> Unmeasurable
+      /\ label_of ag n <> Allocation
   end.
+
+(* D18.  The coin for [Randomize n r] is the exogenous slot of an
+   allocation node r.  [label n <> Allocation] forbids randomizing a coin,
+   which is what keeps allocation nodes parentless along a run (so wiring
+   r -> n can close no cycle); it also gives r <> n.  [Measure] may not
+   read a coin: a "covariate" equal by construction to the treatment is a
+   design error.  In the INITIAL graph an allocation node must touch no
+   edge at all: [alloc_isolated] below. *)
 
 Definition wf_operations (ag : aug_graph) (prog : operations) : Prop :=
   Forall (wf_operation ag) prog.
@@ -337,6 +353,7 @@ Proof.
     change (g_3 2 (u, pa2)) with (nth_default u pa2 0 + nth_default u pa2 1).
     f_equal; apply nth_default_agree, Hagree; lia.
   - reflexivity.
+  - reflexivity.
 Qed.
 
 (* ===================================================================== *)
@@ -386,8 +403,16 @@ Record experiment : Type := mk_experiment {
   ops        : operations;
 }.
 
+(* D18: in the initial graph an allocation node touches no edge.  No
+   parents keeps the run acyclic (see [alloc_parentless] below); no children
+   is what makes the coin independent of everything measured. *)
+Definition alloc_isolated (ag : aug_graph) : Prop :=
+  forall r u v, label_of ag r = Allocation ->
+    In (u, v) (snd (dag ag)) -> u <> r /\ v <> r.
+
 Definition experiment_wf (e : experiment) : Prop :=
   wf_aug_graph (init_graph e) /\
+  alloc_isolated (init_graph e) /\
   wf_operations (init_graph e) (ops e) /\
   dag_fun_compatible (dag (init_graph e)) (init_fun e).
 
@@ -414,17 +439,36 @@ Definition unit_state_wf (st : unit_state) : Prop :=
 Definition cut_aug (n : node) (ag : aug_graph) : aug_graph :=
   mk_aug_graph (remove_incoming n (dag ag)) (label_of ag).
 
+(* D18: [Randomize n r] cuts n loose and then wires ONE arrow back, r -> n,
+   so afterwards n's parent list is exactly [r].  Adding an edge moves no
+   node (D1). *)
+Definition add_edge (u v : node) (G : graph) : graph :=
+  (fst G, (u, v) :: snd G).
+
+Definition wire_aug (n r : node) (ag : aug_graph) : aug_graph :=
+  mk_aug_graph (add_edge r n (remove_incoming n (dag ag))) (label_of ag).
+
+(* along a run, an allocation node never gains a parent *)
+Definition alloc_parentless (ag : aug_graph) : Prop :=
+  forall r u, label_of ag r = Allocation -> ~ In (u, r) (snd (dag ag)).
+
 (* the measured footprint is just the log's keys -- no separate field, and
    no simulation lemma to maintain *)
 Definition measured (st : unit_state) : nodes := map fst (log st).
 
+(* "take the value of your (first) parent": after the wiring, n's only
+   parent is its allocation node, so n takes the coin.  The mechanism is the
+   SAME for every unit -- the coin arrives through the edge, not baked in as
+   a constant (D18). *)
+Definition f_parent : nodefun nat := fun val => nth_default (fst val) (snd val) 0.
+
 Definition randomize_graphfun (n : node) (g : @graphfun nat) : @graphfun nat :=
-  fun w => if w =? n then f_unobs nat else g w.
+  fun w => if w =? n then f_parent else g w.
 
 (* ONE semantics.  Each surgery rewrites the graph and the mechanism family
-   TOGETHER: [Intervene] and [Randomize] both cut n loose from its parents
-   while replacing f_n by something that ignores them (a constant, resp. n's
-   own exogenous draw).  [Measure] changes neither, yet is the only op that
+   TOGETHER: [Intervene] cuts n loose from its parents and makes f_n a
+   constant; [Randomize n r] cuts n loose, wires r -> n, and makes f_n read
+   that one parent.  [Measure] changes neither, yet is the only op that
    produces data and the only one that READS the model -- so it is the only
    one that can tell two orderings apart. *)
 Definition apply_op (U : raw_context) (st : unit_state) (op : operation)
@@ -433,8 +477,8 @@ Definition apply_op (U : raw_context) (st : unit_state) (op : operation)
   | Intervene n v =>
       Some (mk_unit_state (cut_aug n (cur_graph st))
                           (do_graphfun n v (cur_fun st)) (log st))
-  | Randomize n =>
-      Some (mk_unit_state (cut_aug n (cur_graph st))
+  | Randomize n r =>
+      Some (mk_unit_state (wire_aug n r (cur_graph st))
                           (randomize_graphfun n (cur_fun st)) (log st))
   | Measure n =>
       match find_value (dag (cur_graph st)) (cur_fun st) n U [] with
@@ -505,16 +549,55 @@ Proof. intros n ag. apply nodes_in_graph_remove_incoming. Qed.
 (* a cut moves no node and no label, so an operation that was well-formed
    stays well-formed: this is what lets the hypotheses of the one-step
    correctness lemma travel along a whole run *)
+Lemma wf_operation_same_nodes : forall (ag ag' : aug_graph) (op : operation),
+  (forall w, node_in_graph w (dag ag') = node_in_graph w (dag ag)) ->
+  label_of ag' = label_of ag ->
+  wf_operation ag op -> wf_operation ag' op.
+Proof.
+  intros ag ag' op Hn Hl Hop.
+  destruct op as [m v | m r | m]; unfold wf_operation in *; rewrite ?Hn, ?Hl; exact Hop.
+Qed.
+
 Lemma wf_operation_cut_aug : forall (ag : aug_graph) (n : node) (op : operation),
   wf_operation ag op -> wf_operation (cut_aug n ag) op.
 Proof.
-  intros ag n op Hop. unfold cut_aug.
-  destruct op as [m v | m | m]; unfold wf_operation in *; cbn [dag label_of] in *.
-  - rewrite node_in_graph_remove_incoming. exact Hop.
-  - rewrite node_in_graph_remove_incoming. exact Hop.
-  - destruct Hop as [Hin Hlab]. split.
-    + rewrite node_in_graph_remove_incoming. exact Hin.
-    + exact Hlab.
+  intros ag n op. apply wf_operation_same_nodes; [| reflexivity].
+  intro w. apply node_in_graph_remove_incoming.
+Qed.
+
+Lemma node_in_graph_wire_aug : forall (n r w : node) (ag : aug_graph),
+  node_in_graph w (dag (wire_aug n r ag)) = node_in_graph w (dag ag).
+Proof. intros n r w ag. unfold wire_aug. cbn [dag]. destruct (dag ag) as [V E]. reflexivity. Qed.
+
+Lemma nodes_in_graph_wire_aug : forall (n r : node) (ag : aug_graph),
+  nodes_in_graph (dag (wire_aug n r ag)) = nodes_in_graph (dag ag).
+Proof. intros n r ag. unfold wire_aug. cbn [dag]. destruct (dag ag) as [V E]. reflexivity. Qed.
+
+Lemma wf_operation_wire_aug : forall (ag : aug_graph) (n r : node) (op : operation),
+  wf_operation ag op -> wf_operation (wire_aug n r ag) op.
+Proof.
+  intros ag n r op. apply wf_operation_same_nodes; [| reflexivity].
+  intro w. apply node_in_graph_wire_aug.
+Qed.
+
+(* after the wiring, n's parent list is exactly [r]; every other node keeps
+   the parents it had *)
+Lemma find_parents_wire_self : forall (n r : node) (G : graph),
+  find_parents n (add_edge r n (remove_incoming n G)) = [r].
+Proof.
+  intros n r [V E]. unfold add_edge, remove_incoming, find_parents. cbn [fst snd].
+  cbn [find_parents_from_edges]. rewrite Nat.eqb_refl.
+  f_equal. apply find_parents_from_edges_remove_self.
+Qed.
+
+Lemma find_parents_wire_neq : forall (n r w : node) (G : graph),
+  w <> n ->
+  find_parents w (add_edge r n (remove_incoming n G)) = find_parents w G.
+Proof.
+  intros n r w [V E] Hwn. unfold add_edge, remove_incoming, find_parents. cbn [fst snd].
+  cbn [find_parents_from_edges].
+  assert (Hnw : (n =? w) = false) by (apply Nat.eqb_neq; intro H; apply Hwn; symmetry; exact H).
+  rewrite Hnw. apply find_parents_from_edges_remove_neq. exact Hwn.
 Qed.
 
 Lemma apply_op_preserves_wf : forall (U : raw_context) (st st' : unit_state) (op : operation),
@@ -523,7 +606,7 @@ Lemma apply_op_preserves_wf : forall (U : raw_context) (st st' : unit_state) (op
   unit_state_wf st'.
 Proof.
   intros U st st' op Hwf Hop.
-  destruct op as [n v | n | n]; simpl in Hop.
+  destruct op as [n v | n r | n]; simpl in Hop.
   - (* Intervene n v: the cut deletes exactly the edges the new mechanism
        stops reading, so compatibility survives *)
     inversion Hop; subst; clear Hop.
@@ -537,17 +620,21 @@ Proof.
       rewrite node_in_graph_remove_incoming in Hin.
       rewrite (find_parents_remove_incoming_neq n w (dag (cur_graph st)) Hwn) in Hagree.
       apply Hwf; assumption.
-  - (* Randomize n: same, with [f_unobs] in place of the constant *)
+  - (* Randomize n r: n's one parent is r, and [f_parent] reads position 0 *)
     inversion Hop; subst; clear Hop.
-    unfold unit_state_wf, dag_fun_compatible, cut_aug in *.
-    cbn [cur_graph cur_fun log dag label_of] in *.
+    unfold unit_state_wf, dag_fun_compatible in *.
+    cbn [cur_graph cur_fun log] in *.
     intros w u pa1 pa2 Hin Hagree.
+    rewrite node_in_graph_wire_aug in Hin.
+    unfold wire_aug in Hagree. cbn [dag] in Hagree.
     unfold randomize_graphfun.
     destruct (w =? n) eqn:Hwn.
-    + reflexivity.
+    + apply Nat.eqb_eq in Hwn. subst w.
+      rewrite find_parents_wire_self in Hagree.
+      unfold f_parent. cbn [fst snd].
+      apply nth_default_agree. apply Hagree. simpl. lia.
     + apply Nat.eqb_neq in Hwn.
-      rewrite node_in_graph_remove_incoming in Hin.
-      rewrite (find_parents_remove_incoming_neq n w (dag (cur_graph st)) Hwn) in Hagree.
+      rewrite (find_parents_wire_neq n r w (dag (cur_graph st)) Hwn) in Hagree.
       apply Hwf; assumption.
   - (* Measure n: changes neither component *)
     destruct (find_value (dag (cur_graph st)) (cur_fun st) n U []) eqn:Hfv.
@@ -610,7 +697,7 @@ Proof.
   - simpl in Hrun.
     destruct (apply_op U st op) as [st1|] eqn:Hop; [| discriminate Hrun].
     specialize (IH st1 st' Hrun).
-    destruct op as [n v | n | n]; simpl in Hop.
+    destruct op as [n v | n r | n]; simpl in Hop.
     + inversion Hop; subst. simpl in IH. simpl. lia.
     + inversion Hop; subst. simpl in IH. simpl. lia.
     + destruct (find_value (dag (cur_graph st)) (cur_fun st) n U []) as [v|] eqn:Hfv;
@@ -659,7 +746,7 @@ Definition apply_op_total (U : raw_context) (st : unit_state)
   match op with
   | Intervene n v => mk_unit_state (cut_aug n (cur_graph st))
                                    (do_graphfun n v (cur_fun st)) (log st)
-  | Randomize n   => mk_unit_state (cut_aug n (cur_graph st))
+  | Randomize n r => mk_unit_state (wire_aug n r (cur_graph st))
                                    (randomize_graphfun n (cur_fun st)) (log st)
   | Measure n     => mk_unit_state (cur_graph st) (cur_fun st)
                                    (log st ++ [(n, eval (dag (cur_graph st))
@@ -682,7 +769,7 @@ Lemma apply_op_total_correct : forall (U : raw_context)
   apply_op U st op = Some (apply_op_total U st op).
 Proof.
   intros U st op Hwf Hcyc HU Hop.
-  destruct op as [n v | n | n]; simpl; try reflexivity.
+  destruct op as [n v | n r | n]; simpl; try reflexivity.
   (* Measure: the solve is defined, so the [eval] default is not taken *)
   destruct Hop as [Hin _].
   rewrite (eval_find_value (dag (cur_graph st)) (cur_fun st) n U Hwf Hcyc HU Hin).
@@ -719,7 +806,7 @@ Lemma cur_graph_run_unit_total : forall (p : operations) (U U' : raw_context)
 Proof.
   induction p as [| op p' IH]; intros U U' st st' Heq.
   - exact Heq.
-  - simpl. apply IH. destruct op as [n v | n | n]; simpl.
+  - simpl. apply IH. destruct op as [n v | n r | n]; simpl.
     + rewrite Heq. reflexivity.
     + rewrite Heq. reflexivity.
     + exact Heq.
@@ -746,7 +833,7 @@ Lemma cur_fun_run_unit_total : forall (p : operations) (U U' : raw_context)
 Proof.
   induction p as [| op p' IH]; intros U U' st st' Hg Hf.
   - exact Hf.
-  - simpl. apply IH; destruct op as [n v | n | n]; simpl;
+  - simpl. apply IH; destruct op as [n v | n r | n]; simpl;
       try rewrite Hg; try rewrite Hf; reflexivity.
 Qed.
 
@@ -852,22 +939,22 @@ Qed.
 (* ===================================================================== *)
 
 (* A [simple_rct] is an experiment over ANY causal DAG [G] and graphfun [F]
-   whose program randomizes the treatment node [T] and then measures the
-   response node [R].  It carries no sample: the units are supplied when it
-   is run.  For now we take a single treatment and a single response node.
-   The correctness statement is in [Correctness.v]
-   ([simple_rct_syntactically_correct]). *)
+   whose program randomizes the treatment node [T] with the coin held by
+   allocation node [A], and then measures the response node [R].  It
+   carries no sample: the units are supplied when it is run.  For now we
+   take a single treatment and a single response node.  The correctness
+   statement is in [Correctness.v] ([simple_rct_syntactically_correct]). *)
 Definition simple_rct (G : aug_graph) (F : @graphfun nat)
-    (T R : node) : experiment :=
-  mk_experiment G F [Randomize T; Measure R].
+    (T A R : node) : experiment :=
+  mk_experiment G F [Randomize T A; Measure R].
 
 (* The post-experiment DAG of a [simple_rct]: randomizing [T] deletes [T]'s
-   incoming edges -- the same surgery as an intervention on [T]; measuring is
-   inert on the structural layer. *)
+   incoming edges and wires A -> T; measuring is inert on the structural
+   layer. *)
 Lemma post_dag_simple_rct : forall (G : aug_graph) (F : @graphfun nat)
-    (T R : node),
-  post_experiment_dag (simple_rct G F T R)
-  = remove_incoming T (dag G).
+    (T A R : node),
+  post_experiment_dag (simple_rct G F T A R)
+  = add_edge A T (remove_incoming T (dag G)).
 Proof. reflexivity. Qed.
 
 (* Membership in [nodes_with_label] recovers both graph-membership and the

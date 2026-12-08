@@ -56,6 +56,7 @@ Variable dec : forall n : Node G, nat -> dom n.
 Set Implicit Arguments.
 Variable R : realType.
 Variable P : forall n : Node G, R.-fdist (dom n).
+Hypothesis encK : forall n : Node G, cancel (enc n) (dec n).
 
 Local Notation PU := (fdist_context P).
 
@@ -115,8 +116,8 @@ Definition dstep (d : dstate) (op : toperation dom) : dstate :=
       mk_dstate (Main.cut_aug (ssval n) (d_graph d))
                 (Main.do_graphfun (ssval n) (enc n v) (d_fun d))
                 (d_pos d) (d_law d)
-  | TRandomize n =>
-      mk_dstate (Main.cut_aug (ssval n) (d_graph d))
+  | TRandomize n r =>
+      mk_dstate (Main.wire_aug (ssval n) (ssval r) (d_graph d))
                 (Main.randomize_graphfun (ssval n) (d_fun d))
                 (d_pos d) (d_law d)
   | TMeasure m =>
@@ -166,7 +167,7 @@ Lemma drun_law (q : list (toperation dom)) (ag : Main.aug_graph)
                (Main.mk_unit_state ag f (L w)) (elab_ops enc q))))) PU.
 Proof.
 elim: q ag f j L => [|op q IH] ag f j L HL //=.
-case: op => [n v|n|m] /=.
+case: op => [n v|n r|m] /=.
 - exact: IH.
 - exact: IH.
 - rewrite dmap_comp.
@@ -219,21 +220,22 @@ Qed.
 
 (* --- randomized trials ------------------------------------------------ *)
 
-(* THE DENOTATION OF "randomize a ; measure ms", pointwise.  Each unit's
-   row is the table it would show under do(a := its own draw):
-       ⟦rand a ; meas ms⟧ = (w ↦ [ solve_do a (w a) w m | m ← ms ])_# P_U
+(* THE DENOTATION OF "randomize a with r ; measure ms", pointwise.  Each
+   unit's row is the table it would show under do(a := its allocated coin):
+       ⟦rand a r ; meas ms⟧ = (w ↦ [ solve_do a (coin (w r)) w m | m ← ms ])_# P_U
    The row type is the measured list itself, so cell i is the i-th
-   measured node.  The RCT shape "randomize a ; measure a ; measure ms′"
+   measured node.  The RCT shape "randomize a r ; measure a ; measure ms′"
    is the case ms = a :: ms′. *)
-Theorem denot_rand (te : texperiment dom) (a : Node G) :
-  G_well_formed G = true -> contains_cycle G = false ->
-  te_ops te = @TRandomize G dom a :: map (@TMeasure G dom) ms ->
+Theorem denot_rand (te : texperiment dom) (a r : Node G) :
+  G_well_formed G = true -> contains_cycle G = false -> isolated r -> r != a ->
+  te_ops te = @TRandomize G dom a r :: map (@TMeasure G dom) ms ->
   denot te
   = dmap (fun w : context dom =>
-            [ffun i => solve_do enc dec (te_mech te) a (w a) w (tnth ms i)]
+            [ffun i => solve_do enc dec (te_mech te) a
+                         (coin enc dec (te_mech te) a r (w r)) w (tnth ms i)]
             : row) PU.
 Proof.
-move=> Hwf Hcyc Hops.
+move=> Hwf Hcyc Hiso Hra Hops.
 rewrite denot_adequacy; apply: dmap_eq => w.
 rewrite /op_row /elab_exp /= Hops /= /elab_ops elab_measures.
 rewrite Correctness.run_measures_log /=.
@@ -242,41 +244,37 @@ rewrite (nth_map (0%N, 0%N)); last by rewrite !size_map size_tuple.
 rewrite (nth_map (ssval (tnth ms i))); last by rewrite size_map size_tuple.
 rewrite (nth_map (tnth ms i)); last by rewrite size_tuple.
 rewrite -tnth_nth /=.
-rewrite (Correctness.eval_cur_graph_randomize (te_aug te) _ (ssval a)
-           (ssval (tnth ms i)) (to_assign enc w)) /=.
-- exact: (solve_randE enc dec (te_mech te) a w (tnth ms i) Hwf Hcyc).
-- exact: Hwf.
-- exact: Hcyc.
-- exact: node_in_graph_ssval.
-- exact: to_assign_complete.
-- exact: node_in_graph_ssval.
+exact: (solve_rand_coin encK (te_mech te) w (tnth ms i) Hwf Hcyc Hiso Hra).
 Qed.
 
 (* THE THEORETICAL DISTRIBUTION OF A RANDOMIZED TRIAL.  Draw the arm from
-   the allocation law, then the whole table from that arm's interventional
-   law:
-       ⟦rand a ; meas ms⟧ = x ~ P_a ; P(ms | do(a := x))
+   the allocation law Q_a, then the whole table from that arm's
+   interventional law:
+       ⟦rand a r ; meas ms⟧ = x ~ Q_a ; P(ms | do(a := x))
    With ms = a :: ms′ this is the RCT; its first cell is then the arm.
-   D18 NOTE: today the allocation law is P_a (Randomize reads a's own
-   slot); once D18 is built it becomes P_r, the coin on the Allocation
-   node. *)
-Theorem denot_rand_mixture (te : texperiment dom) (a : Node G) :
-  G_well_formed G = true -> contains_cycle G = false ->
-  te_ops te = @TRandomize G dom a :: map (@TMeasure G dom) ms ->
-  denot te = dbind (P a) (fun x => fdist_do_rec enc dec P (te_mech te) x ms).
+   The measured list may not read the coin node r. *)
+Theorem denot_rand_mixture (te : texperiment dom) (a r : Node G) :
+  G_well_formed G = true -> contains_cycle G = false -> isolated r -> r != a ->
+  r \notin ms ->
+  te_ops te = @TRandomize G dom a r :: map (@TMeasure G dom) ms ->
+  denot te = dbind (fdist_alloc enc dec P (te_mech te) a r)
+                   (fun x => fdist_do_rec enc dec P (te_mech te) x ms).
 Proof.
-move=> Hwf Hcyc Hops.
-rewrite (denot_rand Hwf Hcyc Hops).
+move=> Hwf Hcyc Hiso Hra Hms Hops.
+rewrite (denot_rand Hwf Hcyc Hiso Hra Hops).
+set c := coin enc dec (te_mech te) a r.
 set F := fun (x : dom a) (w : context dom) =>
            [ffun i => solve_do enc dec (te_mech te) a x w (tnth ms i)] : row.
 have Hoff : forall (x : dom a) (w w' : context dom),
-    (forall m : Node G, m != a -> w m = w' m) -> F x w = F x w'.
+    (forall m : Node G, m != r -> w m = w' m) -> F x w = F x w'.
   move=> x w w' H; apply/ffunP => i; rewrite /F !ffunE.
-  exact: solve_do_off.
-have Hsplit := @dmap_split_off G dom R P a row F Hoff.
-have -> : dmap (fun w : context dom => F (w a) w) PU
+  have Hnr : tnth ms i != r by apply/eqP => E; move: Hms; rewrite -E mem_tnth.
+  exact: (@solve_do_off_iso G dom enc dec (te_mech te) a r (tnth ms i) x w w'
+            Hwf Hcyc Hiso Hnr H).
+have Hsplit := @split_coin G dom enc dec R P (te_mech te) a r row F Hoff.
+have -> : dmap (fun w : context dom => F (c (w r)) w) PU
         = dmap (fun p : dom a * row => p.2)
-               (dmap (fun w : context dom => (w a, F (w a) w)) PU)
+               (dmap (fun w : context dom => (c (w r), F (c (w r)) w)) PU)
   by rewrite dmap_comp.
 rewrite Hsplit dmap_dbind; apply: dbind_eq => x.
 by rewrite dmap_pair_snd.

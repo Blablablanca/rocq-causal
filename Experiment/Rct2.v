@@ -23,10 +23,9 @@
 (*    independent of R's noise, so the outcome law factorises.  Without    *)
 (*    that factorisation [rct2_log_law] would be true of any protocol.    *)
 (*                                                                        *)
-(* The coin needs no new machinery: [rct2_correct] is general in [P], so   *)
-(* "the coin at T" is just which [P] you instantiate it at.  A semantic    *)
-(* operation on laws becomes necessary only for a compositional runner     *)
-(* that walks the operation list.                                         *)
+(* The coin sits on an allocation node A (node 3, D18): an isolated node   *)
+(* whose slot holds the experimenter's draw, wired A -> T by [Randomize].  *)
+(* [rct2_correct] is general in [P], so the allocation law is just [P a2]. *)
 (* ===================================================================== *)
 
 Set Warnings "-notation-overridden,-deprecated-library-file,-ambiguous-paths".
@@ -42,8 +41,9 @@ Set Implicit Arguments.
 Unset Strict Implicit.
 Local Open Scope fdist_scope.
 
-(* the two-node RCT graph: T=1 -> R=2 *)
-Definition G2 : graph := ([:: 1; 2]%N, [:: (1,2)]%N).
+(* the two-node RCT graph: T=1 -> R=2, plus the allocation node A=3,
+   which touches no edge *)
+Definition G2 : graph := ([:: 1; 2; 3]%N, [:: (1,2)]%N).
 
 Example G2_wf : G_well_formed G2 = true.
 Proof. reflexivity. Qed.
@@ -56,26 +56,28 @@ Proof. reflexivity. Qed.
 
 Definition t2 : Node G2 := @SeqSub _ (nodes_in_graph G2) 1 isT.
 Definition r2 : Node G2 := @SeqSub _ (nodes_in_graph G2) 2 isT.
+Definition a2 : Node G2 := @SeqSub _ (nodes_in_graph G2) 3 isT.
 
-(* T is a treatment (placebo|drug), R an outcome (worse|same|better|cured) *)
+(* T is a treatment (placebo|drug), R an outcome (worse|same|better|cured),
+   and A's coin is a treatment *)
 Definition dom_2 (n : Node G2) : finType :=
-  match ssval n with 1 => treatment | _ => outcome end.
+  match ssval n with 1 => treatment | 3 => treatment | _ => outcome end.
 
 Unset Implicit Arguments.   (* keep the node argument of enc/dec explicit *)
 Definition enc_2 (n : Node G2) : dom_2 n -> nat :=
   match ssval n as v
-    return (Finite.sort (match v with 1 => treatment | _ => outcome end) -> nat)
-  with 1 => t2n | _ => o2n end.
+    return (Finite.sort (match v with 1 => treatment | 3 => treatment | _ => outcome end) -> nat)
+  with 1 => t2n | 3 => t2n | _ => o2n end.
 
 Definition dec_2 (n : Node G2) (m : nat) : dom_2 n :=
   match ssval n as v
-    return Finite.sort (match v with 1 => treatment | _ => outcome end)
-  with 1 => n2t m | _ => n2o m end.
+    return Finite.sort (match v with 1 => treatment | 3 => treatment | _ => outcome end)
+  with 1 => n2t m | 3 => n2t m | _ => n2o m end.
 
 Set Implicit Arguments.
 
 Example enc_2K : forall n : Node G2, cancel (enc_2 n) (dec_2 n).
-Proof. by move=> [[|[|v]] pf] x; case: x. Qed.
+Proof. by move=> [[|[|[|[|v]]]] pf] x; case: x. Qed.
 
 (* The model.  T's NATURAL assignment is biased -- everyone gets placebo --
    which is what randomization will overwrite.  R responds to its parent T
@@ -89,6 +91,7 @@ Definition tF_2 (h : treatment -> outcome -> outcome) : tgraphfun dom_2 :=
          with
          | 1 => fun _ => fun (_ : treatment) _ => placebo
          | 2 => fun _ => fun (u : outcome) pa => h (pa t2 isT) u
+         | 3 => fun _ => fun (u : treatment) _ => u
          | _ => fun _ => fun u _ => u
          end) pf
     end.
@@ -98,15 +101,16 @@ Definition te_rct2 (h : treatment -> outcome -> outcome) (N : nat)
   : texperiment dom_2 :=
   mk_texperiment
     (fun n => match n with
-              | 1 => Main.Treatment | 2 => Main.Response | _ => Main.Unlabeled
+              | 1 => Main.Treatment | 2 => Main.Response | 3 => Main.Allocation
+              | _ => Main.Unlabeled
               end)
     (tF_2 h)
-    (@TRandomize G2 dom_2 t2 :: @TMeasure G2 dom_2 r2 :: nil)
+    (@TRandomize G2 dom_2 t2 a2 :: @TMeasure G2 dom_2 r2 :: nil)
     N.
 
 Example te_rct2_elaborates (h : treatment -> outcome -> outcome) (N : nat) :
   Main.ops (elab_exp enc_2 dec_2 (te_rct2 h N))
-  = (Main.Randomize 1 :: Main.Measure 2 :: nil)%N.
+  = (Main.Randomize 1 3 :: Main.Measure 2 :: nil)%N.
 Proof. reflexivity. Qed.
 
 (* --- the depth-2 solve ------------------------------------------------- *)
@@ -116,47 +120,69 @@ Proof. reflexivity. Qed.
 
 Section Rct2Solve.
 Variable h : treatment -> outcome -> outcome.
+(* the graph and mechanisms after [Randomize t2 a2]: T cut loose, A -> T
+   wired, T reads its one parent *)
+Let Gw : graph := Main.add_edge 3 1 (Main.remove_incoming 1 G2).
 Let F' := Main.randomize_graphfun 1 (elab enc_2 dec_2 (tF_2 h)).
+Let Gw_wf : G_well_formed Gw = true := erefl.
+Let Gw_acyc : contains_cycle Gw = false := erefl.
 
-(* the two exogenous reads, with node ids already reduced to literals *)
+(* the three exogenous reads, with node ids already reduced to literals *)
 Let HT (w : context dom_2) :
   get_assigned_value (to_assign enc_2 w) 1 = Some (enc_2 t2 (w t2))
   := to_assign_get enc_2 w t2.
-Let Ho : @o_node G2 2 = Some r2 := o_node_self r2.
 Let HR (w : context dom_2) :
   get_assigned_value (to_assign enc_2 w) 2 = Some (enc_2 r2 (w r2))
   := to_assign_get enc_2 w r2.
+Let HA (w : context dom_2) :
+  get_assigned_value (to_assign enc_2 w) 3 = Some (enc_2 a2 (w a2))
+  := to_assign_get enc_2 w a2.
+Let Ho : @o_node G2 2 = Some r2 := o_node_self r2.
+Let Hoa : @o_node G2 3 = Some a2 := o_node_self a2.
 
-(* T, after randomization, simply hands back its own exogenous slot: its
-   mechanism is [f_unobs], which returns the raw code untouched -- so no
-   decoding happens here at all. *)
-Lemma rct2_T (w : context dom_2) :
-  find_value G2 F' 1 (to_assign enc_2 w) nil = Some (enc_2 t2 (w t2)).
+(* A is a source and echoes its coin *)
+Lemma rct2_A (w : context dom_2) :
+  find_value Gw F' 3 (to_assign enc_2 w) nil = Some (enc_2 a2 (w a2)).
 Proof.
 have [Q [_ Hfv]] :=
-  find_value_gives_value_of_node G2 F' (to_assign enc_2 w) 1
-    (conj G2_wf G2_acyclic)
+  find_value_gives_value_of_node Gw F' (to_assign enc_2 w) 3
+    (conj Gw_wf Gw_acyc)
+    (conj (to_assign_complete enc_2 w) (node_in_graph_ssval a2)).
+rewrite Hfv /get_value_of_node /= (HA w) /=.
+rewrite /F' /Main.randomize_graphfun /= /elab Hoa /=.
+by rewrite enc_2K.
+Qed.
+
+(* T, after randomization, reads its one parent: A's coin *)
+Lemma rct2_T (w : context dom_2) :
+  find_value Gw F' 1 (to_assign enc_2 w) nil = Some (enc_2 a2 (w a2)).
+Proof.
+have [Q [HQ Hfv]] :=
+  find_value_gives_value_of_node Gw F' (to_assign enc_2 w) 1
+    (conj Gw_wf Gw_acyc)
     (conj (to_assign_complete enc_2 w) (node_in_graph_ssval t2)).
-by rewrite Hfv /get_value_of_node /= (HT w).
+move: HQ; rewrite /= (rct2_A w) => /Some_inj HQ2.
+rewrite -HQ2 in Hfv.
+by rewrite Hfv /get_value_of_node /= (HT w) /= /F' /Main.randomize_graphfun /=.
 Qed.
 
 (* R is the induction STEP: its mechanism reads T through the parent view,
-   so T's code round-trips [enc -> dec] once as a parent value, and R's own
-   noise round-trips once too.  Both are [encK]; neither needs range
-   closure. *)
+   so the coin round-trips [enc -> dec] once as a parent value, and R's own
+   noise round-trips once too. *)
 Lemma rct2_R (w : context dom_2) :
-  find_value G2 F' 2 (to_assign enc_2 w) nil
-  = Some (enc_2 r2 (h (w t2) (w r2))).
+  find_value Gw F' 2 (to_assign enc_2 w) nil
+  = Some (enc_2 r2 (h (w a2) (w r2))).
 Proof.
 have [Q [HQ Hfv]] :=
-  find_value_gives_value_of_node G2 F' (to_assign enc_2 w) 2
-    (conj G2_wf G2_acyclic)
+  find_value_gives_value_of_node Gw F' (to_assign enc_2 w) 2
+    (conj Gw_wf Gw_acyc)
     (conj (to_assign_complete enc_2 w) (node_in_graph_ssval r2)).
 move: HQ; rewrite /= (rct2_T w) => /Some_inj HQ2.
 rewrite -HQ2 in Hfv.
 rewrite Hfv /get_value_of_node /= (HR w) /=.
 rewrite /F' /Main.randomize_graphfun /= /elab Ho /=.
-by rewrite !enc_2K.
+rewrite enc_2K /nth_default /=.
+by case: (w a2).
 Qed.
 
 End Rct2Solve.
@@ -166,10 +192,11 @@ End Rct2Solve.
 Lemma log_val_rct2 (h : treatment -> outcome -> outcome) (N : nat)
     (w : context dom_2) :
   log_val enc_2 dec_2 (elab_exp enc_2 dec_2 (te_rct2 h N)) w r2
-  = h (w t2) (w r2).
+  = h (w a2) (w r2).
 Proof.
-rewrite /log_val /elab_exp /elab_ops /= /Main.eval (rct2_R h w) /=.
-by rewrite enc_2K.
+rewrite (@log_val_randomized G2 dom_2 enc_2 dec_2 (te_rct2 h N) t2 a2 r2
+           [:: r2] w erefl (mem_head _ _)).
+by rewrite /solve_rand /rand_graph /Main.eval (rct2_R h w) enc_2K.
 Qed.
 
 (* --- the outcome law, and why randomization makes it a mixture -------- *)
@@ -184,12 +211,12 @@ Variable P : forall n : Node G2, R.-fdist (dom_2 n).
    informative -- it still mentions the joint context *)
 Theorem rct2_log_law (h : treatment -> outcome -> outcome) (N : nat) :
   fdist_log_val enc_2 dec_2 P (elab_exp enc_2 dec_2 (te_rct2 h N)) r2
-  = dmap (fun w : context dom_2 => h (w t2) (w r2)) (fdist_context P).
+  = dmap (fun w : context dom_2 => h (w a2) (w r2)) (fdist_context P).
 Proof.
 rewrite /fdist_log_val; apply: dmap_eq => w; exact: log_val_rct2.
 Qed.
 
-Example t2_neq_r2 : t2 != r2.
+Example a2_neq_r2 : a2 != r2.
 Proof. by []. Qed.
 
 (* RCT CORRECTNESS.  The outcome law is the coin-MIXTURE of the per-arm
@@ -197,14 +224,14 @@ Proof. by []. Qed.
    through the response table at that treatment.  This is what
    randomization buys -- T's value is independent of R's noise, so the
    joint factorises -- and it is the two-node instance of Theorem A's
-   shape.  Instantiating [P t2] with a 1:1 coin gives the familiar
+   shape.  Instantiating [P a2] with a 1:1 coin gives the familiar
    balanced trial; nothing in the proof depends on which coin. *)
 Theorem rct2_correct (h : treatment -> outcome -> outcome) (N : nat) :
   fdist_log_val enc_2 dec_2 P (elab_exp enc_2 dec_2 (te_rct2 h N)) r2
-  = dbind (P t2) (fun t => dmap (h t) (P r2)).
+  = dbind (P a2) (fun t => dmap (h t) (P r2)).
 Proof.
-rewrite rct2_log_law -(dmap_uncurry_prod (P t2) (P r2) h).
-rewrite -(fdist_context_pair P t2_neq_r2) dmap_comp.
+rewrite rct2_log_law -(dmap_uncurry_prod (P a2) (P r2) h).
+rewrite -(fdist_context_pair P a2_neq_r2) dmap_comp.
 by apply: dmap_eq => w.
 Qed.
 
@@ -225,8 +252,8 @@ End Rct2Law.
 (* 1. |D_R| ARBITRARY.  The response domain [B] is any nonempty finType.  *)
 (*                                                                        *)
 (* 2. |D_T| ARBITRARY.  The treatment domain [A] is any nonempty finType, *)
-(*    so this is a k-ARM trial: k = |A| arms, with [P t2] the allocation  *)
-(*    law over them.  [P t2 = dunif] is the balanced k-arm trial, a       *)
+(*    so this is a k-ARM trial: k = |A| arms, with [P a2] the allocation  *)
+(*    law over them.  [P a2 = dunif] is the balanced k-arm trial, a       *)
 (*    1:1 coin on a 2-element [A] is the familiar two-arm trial, and      *)
 (*    |A| = 1 degenerates to a single-arm study (still true, just empty   *)
 (*    of content).  The theorem is uniform in the allocation law, so the  *)
@@ -264,23 +291,23 @@ Variable a0 : A.
 Variable b0 : B.
 
 Definition dom_g (n : Node G2) : finType :=
-  match ssval n with 1 => A | _ => B end.
+  match ssval n with 1 => A | 3 => A | _ => B end.
 
 Unset Implicit Arguments.   (* keep the node argument of enc/dec explicit *)
 Definition enc_g (n : Node G2) : dom_g n -> nat :=
   match ssval n as v
-    return (Finite.sort (match v with 1 => A | _ => B end) -> nat)
-  with 1 => @enc_default A | _ => @enc_default B end.
+    return (Finite.sort (match v with 1 => A | 3 => A | _ => B end) -> nat)
+  with 1 => @enc_default A | 3 => @enc_default A | _ => @enc_default B end.
 
 Definition dec_g (n : Node G2) (m : nat) : dom_g n :=
   match ssval n as v
-    return Finite.sort (match v with 1 => A | _ => B end)
-  with 1 => dec_default a0 m | _ => dec_default b0 m end.
+    return Finite.sort (match v with 1 => A | 3 => A | _ => B end)
+  with 1 => dec_default a0 m | 3 => dec_default a0 m | _ => dec_default b0 m end.
 
 Set Implicit Arguments.
 
 Lemma enc_gK : forall n : Node G2, cancel (enc_g n) (dec_g n).
-Proof. by move=> [[|[|v]] pf] x; apply: enc_defaultK. Qed.
+Proof. by move=> [[|[|[|[|v]]]] pf] x; apply: enc_defaultK. Qed.
 
 (* the model: T assigned by an arbitrary rule [bias] on its own noise,
    R responding to its parent T and its own noise through [h] *)
@@ -293,6 +320,7 @@ Definition tF_g (bias : A -> A) (h : A -> B -> B) : tgraphfun dom_g :=
          with
          | 1 => fun _ => fun (u : A) _ => bias u
          | 2 => fun _ => fun (u : B) pa => h (pa t2 isT) u
+         | 3 => fun _ => fun (u : A) _ => u
          | _ => fun _ => fun u _ => u
          end) pf
     end.
@@ -301,10 +329,11 @@ Definition te_rct2_g (bias : A -> A) (h : A -> B -> B) (N : nat)
   : texperiment dom_g :=
   mk_texperiment
     (fun n => match n with
-              | 1 => Main.Treatment | 2 => Main.Response | _ => Main.Unlabeled
+              | 1 => Main.Treatment | 2 => Main.Response | 3 => Main.Allocation
+              | _ => Main.Unlabeled
               end)
     (tF_g bias h)
-    (@TRandomize G2 dom_g t2 :: @TMeasure G2 dom_g r2 :: nil)
+    (@TRandomize G2 dom_g t2 a2 :: @TMeasure G2 dom_g r2 :: nil)
     N.
 
 (* --- the depth-2 solve, verbatim from the concrete case --------------- *)
@@ -312,39 +341,62 @@ Definition te_rct2_g (bias : A -> A) (h : A -> B -> B) (N : nat)
 Section Rct2GenSolve.
 Variable bias : A -> A.
 Variable h : A -> B -> B.
+Let Gw : graph := Main.add_edge 3 1 (Main.remove_incoming 1 G2).
 Let F' := Main.randomize_graphfun 1 (elab enc_g dec_g (tF_g bias h)).
+Let Gw_wf : G_well_formed Gw = true := erefl.
+Let Gw_acyc : contains_cycle Gw = false := erefl.
 
 Let HT (w : context dom_g) :
   get_assigned_value (to_assign enc_g w) 1 = Some (enc_g t2 (w t2))
   := to_assign_get enc_g w t2.
-Let Ho : @o_node G2 2 = Some r2 := o_node_self r2.
 Let HR (w : context dom_g) :
   get_assigned_value (to_assign enc_g w) 2 = Some (enc_g r2 (w r2))
   := to_assign_get enc_g w r2.
+Let HA (w : context dom_g) :
+  get_assigned_value (to_assign enc_g w) 3 = Some (enc_g a2 (w a2))
+  := to_assign_get enc_g w a2.
+Let Ho : @o_node G2 2 = Some r2 := o_node_self r2.
+Let Hoa : @o_node G2 3 = Some a2 := o_node_self a2.
 
-Lemma rct2g_T (w : context dom_g) :
-  find_value G2 F' 1 (to_assign enc_g w) nil = Some (enc_g t2 (w t2)).
+Lemma rct2g_A (w : context dom_g) :
+  find_value Gw F' 3 (to_assign enc_g w) nil = Some (enc_g a2 (w a2)).
 Proof.
 have [Q [_ Hfv]] :=
-  find_value_gives_value_of_node G2 F' (to_assign enc_g w) 1
-    (conj G2_wf G2_acyclic)
+  find_value_gives_value_of_node Gw F' (to_assign enc_g w) 3
+    (conj Gw_wf Gw_acyc)
+    (conj (to_assign_complete enc_g w) (node_in_graph_ssval a2)).
+rewrite Hfv /get_value_of_node /= (HA w) /=.
+rewrite /F' /Main.randomize_graphfun /= /elab Hoa /=.
+by rewrite enc_gK.
+Qed.
+
+Lemma rct2g_T (w : context dom_g) :
+  find_value Gw F' 1 (to_assign enc_g w) nil = Some (enc_g a2 (w a2)).
+Proof.
+have [Q [HQ Hfv]] :=
+  find_value_gives_value_of_node Gw F' (to_assign enc_g w) 1
+    (conj Gw_wf Gw_acyc)
     (conj (to_assign_complete enc_g w) (node_in_graph_ssval t2)).
-by rewrite Hfv /get_value_of_node /= (HT w).
+move: HQ; rewrite /= (rct2g_A w) => /Some_inj HQ2.
+rewrite -HQ2 in Hfv.
+by rewrite Hfv /get_value_of_node /= (HT w) /= /F' /Main.randomize_graphfun /=.
 Qed.
 
 Lemma rct2g_R (w : context dom_g) :
-  find_value G2 F' 2 (to_assign enc_g w) nil
-  = Some (enc_g r2 (h (w t2) (w r2))).
+  find_value Gw F' 2 (to_assign enc_g w) nil
+  = Some (enc_g r2 (h (w a2) (w r2))).
 Proof.
 have [Q [HQ Hfv]] :=
-  find_value_gives_value_of_node G2 F' (to_assign enc_g w) 2
-    (conj G2_wf G2_acyclic)
+  find_value_gives_value_of_node Gw F' (to_assign enc_g w) 2
+    (conj Gw_wf Gw_acyc)
     (conj (to_assign_complete enc_g w) (node_in_graph_ssval r2)).
 move: HQ; rewrite /= (rct2g_T w) => /Some_inj HQ2.
 rewrite -HQ2 in Hfv.
 rewrite Hfv /get_value_of_node /= (HR w) /=.
 rewrite /F' /Main.randomize_graphfun /= /elab Ho /=.
-by rewrite !enc_gK.
+have -> : dec_g t2 (nth_default 0 [:: enc_g a2 (w a2)] 0) = w a2
+  by exact: (enc_defaultK a0 (w a2)).
+by rewrite enc_gK.
 Qed.
 
 End Rct2GenSolve.
@@ -352,10 +404,11 @@ End Rct2GenSolve.
 Lemma log_val_rct2g (bias : A -> A) (h : A -> B -> B) (N : nat)
     (w : context dom_g) :
   log_val enc_g dec_g (elab_exp enc_g dec_g (te_rct2_g bias h N)) w r2
-  = h (w t2) (w r2).
+  = h (w a2) (w r2).
 Proof.
-rewrite /log_val /elab_exp /elab_ops /= /Main.eval (rct2g_R bias h w) /=.
-by rewrite enc_gK.
+rewrite (@log_val_randomized G2 dom_g enc_g dec_g (te_rct2_g bias h N) t2 a2 r2
+           [:: r2] w erefl (mem_head _ _)).
+by rewrite /solve_rand /rand_graph /Main.eval (rct2g_R bias h w) enc_gK.
 Qed.
 
 Section Rct2GenLaw.
@@ -366,7 +419,7 @@ Variable P : forall n : Node G2, R.-fdist (dom_g n).
 
 Theorem rct2g_log_law (bias : A -> A) (h : A -> B -> B) (N : nat) :
   fdist_log_val enc_g dec_g P (elab_exp enc_g dec_g (te_rct2_g bias h N)) r2
-  = dmap (fun w : context dom_g => h (w t2) (w r2)) (fdist_context P).
+  = dmap (fun w : context dom_g => h (w a2) (w r2)) (fdist_context P).
 Proof.
 rewrite /fdist_log_val; apply: dmap_eq => w; exact: log_val_rct2g.
 Qed.
@@ -378,10 +431,10 @@ Qed.
    the statement: that absence IS the content of randomisation. *)
 Theorem rct2_correct_gen (bias : A -> A) (h : A -> B -> B) (N : nat) :
   fdist_log_val enc_g dec_g P (elab_exp enc_g dec_g (te_rct2_g bias h N)) r2
-  = dbind (P t2) (fun t => dmap (h t) (P r2)).
+  = dbind (P a2) (fun t => dmap (h t) (P r2)).
 Proof.
-rewrite rct2g_log_law -(dmap_uncurry_prod (P t2) (P r2) h).
-rewrite -(fdist_context_pair P t2_neq_r2) dmap_comp.
+rewrite rct2g_log_law -(dmap_uncurry_prod (P a2) (P r2) h).
+rewrite -(fdist_context_pair P a2_neq_r2) dmap_comp.
 by apply: dmap_eq => w.
 Qed.
 
@@ -433,7 +486,7 @@ Proof. rewrite /rct2_var /te_rct2_g; reflexivity. Qed.
    probability at most V / (te_size * eps^2) -- the declared size, which is
    also the number of units drawn.  Note what is NOT assumed: no
    constraint on the domains, on [bias], on [h], or on the allocation law
-   [P t2].  The structural work was done by [rct2_correct_gen] and the
+   [P a2].  The structural work was done by [rct2_correct_gen] and the
    probabilistic work by [emp_lln_any]. *)
 Theorem rct2_emp_converges (bias : A -> A) (h : A -> B -> B) (N : nat)
     (v : dom_g r2) (eps : R) :
@@ -441,7 +494,7 @@ Theorem rct2_emp_converges (bias : A -> A) (h : A -> B -> B) (N : nat)
   `Pr[ (normr `o
         ((@emp_freq G2 dom_g enc_g dec_g R P
             (elab_exp enc_g dec_g (te_rct2_g bias h N.+1)) r2 v N)
-         `-cst (dbind (P t2) (fun t => dmap (h t) (P r2)) v))) >= eps ]
+         `-cst (dbind (P a2) (fun t => dmap (h t) (P r2)) v))) >= eps ]
   <= rct2_var bias h v
      / ((te_size (te_rct2_g bias h N.+1))%:R * eps ^+ 2).
 Proof.
@@ -466,7 +519,7 @@ Corollary rct2_emp_converges_eps_delta (bias : A -> A) (h : A -> B -> B)
     `Pr[ (normr `o
           ((@emp_freq G2 dom_g enc_g dec_g R P
               (elab_exp enc_g dec_g (te_rct2_g bias h N.+1)) r2 v N)
-           `-cst (dbind (P t2) (fun t => dmap (h t) (P r2)) v))) >= eps ]
+           `-cst (dbind (P a2) (fun t => dmap (h t) (P r2)) v))) >= eps ]
     <= delta.
 Proof.
 move=> Heps Hdelta.

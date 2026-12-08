@@ -43,10 +43,11 @@ Local Open Scope fdist_scope.
 (* 2. RANDOMIZATION BREAKS CONFOUNDING, and the theorem shows it.  In     *)
 (*    [tF_3] the treatment READS the confounder                           *)
 (*    (X = if Z is old then drug else placebo), so in the untouched model *)
-(*    X and Z are dependent.  [TRandomize x3] cuts that: X takes its own  *)
-(*    exogenous slot instead, and the two become independent -- which is  *)
-(*    exactly why [rct3_correct]'s conclusion FACTORISES into a mixture   *)
-(*    over X's law of laws depending only on Z's own law.  The confounder *)
+(*    X and Z are dependent.  [TRandomize x3 a3] cuts that: X takes the   *)
+(*    coin of the allocation node A instead, and the two become           *)
+(*    independent -- which is exactly why [rct3_correct]'s conclusion     *)
+(*    FACTORISES into a mixture over A's law of laws depending only on Z's *)
+(*    own law.  The confounder                                            *)
 (*    still influences the outcome; it is just no longer correlated with  *)
 (*    the treatment.  That is the whole point of an RCT, and here it is   *)
 (*    the difference between a law that factorises and one that does not. *)
@@ -77,179 +78,15 @@ Definition te_rct3 (N : nat) : texperiment dom_3 :=
   mk_texperiment
     (Main.label_of Main.G_3)
     tF_3
-    (@TRandomize G3 dom_3 x3 :: @TMeasure G3 dom_3 y3 :: nil)
+    (@TRandomize G3 dom_3 x3 a3 :: @TMeasure G3 dom_3 y3 :: nil)
     N.
 
 Example te_rct3_elaborates (N : nat) :
   Main.ops (elab_exp enc_3 dec_3 (te_rct3 N))
-  = (Main.Randomize 1 :: Main.Measure 2 :: nil)%N.
+  = (Main.Randomize 1 4 :: Main.Measure 2 :: nil)%N.
 Proof. reflexivity. Qed.
 
 (* --- the solve, node by node ------------------------------------------ *)
-
-Section Rct3Solve.
-Let F' := Main.randomize_graphfun 1 (elab enc_3 dec_3 tF_3).
-
-Let Hx (w : context dom_3) :
-  get_assigned_value (to_assign enc_3 w) 1 = Some (@enc_3 x3 (w x3))
-  := to_assign_get enc_3 w x3.
-Let Hy (w : context dom_3) :
-  get_assigned_value (to_assign enc_3 w) 2 = Some (@enc_3 y3 (w y3))
-  := to_assign_get enc_3 w y3.
-Let Hz (w : context dom_3) :
-  get_assigned_value (to_assign enc_3 w) 3 = Some (@enc_3 z3 (w z3))
-  := to_assign_get enc_3 w z3.
-
-Let Hoy : @o_node G3 2 = Some y3 := o_node_self y3.
-Let Hoz : @o_node G3 3 = Some z3 := o_node_self z3.
-
-(* Z is a source and echoes its own noise -- untouched by the protocol *)
-Lemma rct3_Z (w : context dom_3) :
-  find_value G3 F' 3 (to_assign enc_3 w) nil = Some (@enc_3 z3 (w z3)).
-Proof.
-have [Q [_ Hfv]] :=
-  find_value_gives_value_of_node G3 F' (to_assign enc_3 w) 3
-    (conj G3_wf G3_acyc)
-    (conj (to_assign_complete enc_3 w) (node_in_graph_ssval z3)).
-rewrite Hfv /get_value_of_node /= (Hz w) /=.
-rewrite /F' /Main.randomize_graphfun /= /elab Hoz /=.
-by rewrite enc_3K.
-Qed.
-
-(* X, after randomization, hands back its own slot -- and in particular
-   STOPS READING Z.  Note the parent list [3] is still built and passed,
-   and simply ignored: that is the confounding being cut. *)
-Lemma rct3_X (w : context dom_3) :
-  find_value G3 F' 1 (to_assign enc_3 w) nil = Some (@enc_3 x3 (w x3)).
-Proof.
-have [Q [HQ Hfv]] :=
-  find_value_gives_value_of_node G3 F' (to_assign enc_3 w) 1
-    (conj G3_wf G3_acyc)
-    (conj (to_assign_complete enc_3 w) (node_in_graph_ssval x3)).
-move: HQ; rewrite /= (rct3_Z w) => /Some_inj HQ2.
-rewrite -HQ2 in Hfv.
-by rewrite Hfv /get_value_of_node /= (Hx w) /=.
-Qed.
-
-(* Y reads BOTH parents, positionally [X; Z], keyed as [pa x3] / [pa z3] *)
-Lemma rct3_Y (w : context dom_3) :
-  find_value G3 F' 2 (to_assign enc_3 w) nil
-  = Some (@enc_3 y3 (h3 (w x3) (w z3))).
-Proof.
-have [Q [HQ Hfv]] :=
-  find_value_gives_value_of_node G3 F' (to_assign enc_3 w) 2
-    (conj G3_wf G3_acyc)
-    (conj (to_assign_complete enc_3 w) (node_in_graph_ssval y3)).
-move: HQ; rewrite /= (rct3_X w) (rct3_Z w) => /Some_inj HQ2.
-rewrite -HQ2 in Hfv.
-rewrite Hfv /get_value_of_node /= (Hy w) /=.
-rewrite /F' /Main.randomize_graphfun /= /elab Hoy /=.
-by rewrite !enc_3K.
-Qed.
-
-End Rct3Solve.
-
-(* --- the logged value, and the outcome law ----------------------------- *)
-
-(* The runner reads the state's OWN graph, which a [Randomize 1] has already
-   cut.  [Correctness.eval_cut_randomize] says that changes no value, so
-   [rct3_Y] is reused verbatim on the cut graph. *)
-Lemma eval_rct3_Y_cut (w : context dom_3) :
-  Main.eval (Main.remove_incoming 1 G3)
-    (Main.randomize_graphfun 1 (elab enc_3 dec_3 tF_3)) 2 (to_assign enc_3 w)
-  = @enc_3 y3 (h3 (w x3) (w z3)).
-Proof.
-rewrite (Correctness.eval_cut_randomize G3 (elab enc_3 dec_3 tF_3) 1 2
-           (to_assign enc_3 w) G3_wf G3_acyc erefl
-           (to_assign_complete enc_3 w) erefl).
-by rewrite /Main.eval (rct3_Y w).
-Qed.
-
-Lemma eval_rct3_X_cut (w : context dom_3) :
-  Main.eval (Main.remove_incoming 1 G3)
-    (Main.randomize_graphfun 1 (elab enc_3 dec_3 tF_3)) 1 (to_assign enc_3 w)
-  = @enc_3 x3 (w x3).
-Proof.
-rewrite (Correctness.eval_cut_randomize G3 (elab enc_3 dec_3 tF_3) 1 1
-           (to_assign enc_3 w) G3_wf G3_acyc erefl
-           (to_assign_complete enc_3 w) erefl).
-by rewrite /Main.eval (rct3_X w).
-Qed.
-
-Lemma log_val_rct3 (N : nat) (w : context dom_3) :
-  log_val enc_3 dec_3 (elab_exp enc_3 dec_3 (te_rct3 N)) w y3
-  = h3 (w x3) (w z3).
-Proof.
-rewrite /log_val /elab_exp /elab_ops /= eval_rct3_Y_cut /=.
-by rewrite enc_3K.
-Qed.
-
-Section Rct3Law.
-Import GRing.Theory.
-Local Open Scope ring_scope.
-Variable R : realType.
-Variable P : forall n : Node G3, R.-fdist (dom_3 n).
-
-Theorem rct3_log_law (N : nat) :
-  fdist_log_val enc_3 dec_3 P (elab_exp enc_3 dec_3 (te_rct3 N)) y3
-  = dmap (fun w : context dom_3 => h3 (w x3) (w z3)) (fdist_context P).
-Proof.
-rewrite /fdist_log_val; apply: dmap_eq => w; exact: log_val_rct3.
-Qed.
-
-Example x3_neq_z3 : x3 != z3.
-Proof. by []. Qed.
-
-(* CORRECTNESS OF THE CONFOUNDED TRIAL.  The outcome law is the mixture,
-   over the RANDOMIZED treatment, of outcome laws that depend only on the
-   confounder's OWN exogenous law.  The confounder is still in the model and
-   still moves the outcome -- what randomization removed is the CORRELATION
-   between it and the treatment, and the factorisation is the formal trace
-   of that removal.  Without [TRandomize x3] the treatment would read Z
-   through [tF_3], the two would be dependent, and no such factorisation
-   would be available. *)
-Theorem rct3_correct (N : nat) :
-  fdist_log_val enc_3 dec_3 P (elab_exp enc_3 dec_3 (te_rct3 N)) y3
-  = dbind (P x3) (fun t => dmap (h3 t) (P z3)).
-Proof.
-rewrite rct3_log_law -(dmap_uncurry_prod (P x3) (P z3) h3).
-rewrite -(fdist_context_pair P x3_neq_z3) dmap_comp.
-by apply: dmap_eq => w.
-Qed.
-
-End Rct3Law.
-
-(* ===================================================================== *)
-(* THE INTERVENTIONAL LAW, AND WHAT THE TRIAL EARNS                       *)
-(* --------------------------------------------------------------------- *)
-(* [rct3_correct] says the trial's outcome law factorises as a mixture    *)
-(*                                                                        *)
-(*       dbind (P x3) (fun t => dmap (h3 t) (P z3)).                      *)
-(*                                                                        *)
-(* That is a statement about PUSHFORWARDS: nothing in it mentions do().   *)
-(* This block identifies the mixand.  [fdist_do] (Prob.v) is the law of Y *)
-(* in the model SURGERED at X -- X's mechanism replaced by a constant,    *)
-(* X's incoming edge from Z cut -- which is P(Y | do(X := t)) and has     *)
-(* nothing to do with any protocol.  The three solves below compute it,   *)
-(* and [fdist_do_rct3_Y] shows it is exactly the mixand above.            *)
-(*                                                                        *)
-(* [rct3_is_mixture_of_do] is then the causal reading of the trial:        *)
-(*                                                                        *)
-(*    the law the RANDOMIZED protocol logs at Y                           *)
-(*      = the P(x3)-mixture of the INTERVENTIONAL laws P(Y | do(X := t)). *)
-(*                                                                        *)
-(* Both sides are computed, so this needs no general randomize/do bridge  *)
-(* (Correctness.v's [randomize_semantic_do], whose distributional lift is *)
-(* still open).  What it does need is that the two routes agree on this   *)
-(* model: randomizing X and then logging Y, versus setting X by fiat and  *)
-(* reading Y off the surgered model.                                      *)
-(*                                                                        *)
-(* Note which pieces of the surgery each side uses.  Randomization cuts   *)
-(* X's READ of Z but leaves the edge Z -> X in the graph (see [rct3_X]:    *)
-(* the parent list is still built, and ignored).  The do-surgery removes   *)
-(* the edge outright.  They agree at Y because what Y sees is the VALUE    *)
-(* at X, and under both readings that value is free of Z.                 *)
-(* ===================================================================== *)
 
 Section Do3Solve.
 Variable t : treatment.
@@ -294,7 +131,7 @@ rewrite /Fd /Main.do_graphfun /= /elab Hoz /=.
 by rewrite enc_3K.
 Qed.
 
-(* X is the CONSTANT t.  Not "its own slot" as under randomization, and
+(* X is the CONSTANT t.  Not A's coin as under randomization, and
    not a function of Z as in the untouched model: the mechanism is gone,
    and so is the parent list -- [Gd_pa_X] is nil. *)
 Lemma do3_X (w : context dom_3) :
@@ -334,6 +171,118 @@ rewrite /solve_do /Main.semantic_do (do3_Y t w) /=.
 by rewrite enc_3K.
 Qed.
 
+(* --- the allocation node, and the randomized solve ---------------------- *)
+
+Example a3_neq_z3 : a3 != z3.
+Proof. by []. Qed.
+Example a3_neq_x3 : a3 != x3.
+Proof. by []. Qed.
+Example y3_neq_a3 : y3 != a3.
+Proof. by []. Qed.
+
+(* A (node 4) touches no edge of G3 *)
+Lemma a3_isolated : isolated a3.
+Proof.
+move=> u v /= H.
+case: H => [E|[E|[E|[]]]]; case: E => <- <-; split; discriminate.
+Qed.
+
+(* X reads A's coin as it is: A echoes its noise, and A and X share the
+   type [treatment] and the code [t2n] *)
+Lemma coin3 (x : treatment) : coin enc_3 dec_3 tF_3 x3 a3 x = x.
+Proof. by rewrite /coin /elab o_node_self /=; case: x. Qed.
+
+(* so the allocation law is A's own law *)
+Lemma fdist_alloc3 (R : realType) (P : forall n : Node G3, R.-fdist (dom_3 n)) :
+  fdist_alloc enc_3 dec_3 P tF_3 x3 a3 = P a3.
+Proof.
+rewrite /fdist_alloc (@dmap_eq R _ _ _ (fun x => x)); last exact: coin3.
+by rewrite /dmap fdistmap_id.
+Qed.
+
+(* after [Randomize x3 a3]: X takes A's coin, Y responds to it and to Z *)
+Lemma solve_rand_rct3_X (w : context dom_3) :
+  solve_rand enc_3 dec_3 tF_3 x3 a3 w x3 = w a3.
+Proof.
+rewrite (solve_rand_coin_self enc_3K tF_3 w G3_wf G3_acyc a3_isolated a3_neq_x3).
+exact: coin3.
+Qed.
+
+Lemma solve_rand_rct3_Y (w : context dom_3) :
+  solve_rand enc_3 dec_3 tF_3 x3 a3 w y3 = h3 (w a3) (w z3).
+Proof.
+rewrite (solve_rand_coin enc_3K tF_3 w y3 G3_wf G3_acyc a3_isolated a3_neq_x3).
+by rewrite coin3 solve_do_rct3_Y.
+Qed.
+
+(* --- the logged value, and the outcome law ----------------------------- *)
+
+Lemma log_val_rct3 (N : nat) (w : context dom_3) :
+  log_val enc_3 dec_3 (elab_exp enc_3 dec_3 (te_rct3 N)) w y3
+  = h3 (w a3) (w z3).
+Proof.
+rewrite (@log_val_randomized G3 dom_3 enc_3 dec_3 (te_rct3 N) x3 a3 y3
+           [:: y3] w erefl (mem_head _ _)).
+exact: solve_rand_rct3_Y.
+Qed.
+
+Section Rct3Law.
+Import GRing.Theory.
+Local Open Scope ring_scope.
+Variable R : realType.
+Variable P : forall n : Node G3, R.-fdist (dom_3 n).
+
+Theorem rct3_log_law (N : nat) :
+  fdist_log_val enc_3 dec_3 P (elab_exp enc_3 dec_3 (te_rct3 N)) y3
+  = dmap (fun w : context dom_3 => h3 (w a3) (w z3)) (fdist_context P).
+Proof.
+rewrite /fdist_log_val; apply: dmap_eq => w; exact: log_val_rct3.
+Qed.
+
+
+(* CORRECTNESS OF THE CONFOUNDED TRIAL.  The outcome law is the mixture,
+   over the RANDOMIZED treatment, of outcome laws that depend only on the
+   confounder's OWN exogenous law.  The confounder is still in the model and
+   still moves the outcome -- what randomization removed is the CORRELATION
+   between it and the treatment, and the factorisation is the formal trace
+   of that removal.  Without [TRandomize x3] the treatment would read Z
+   through [tF_3], the two would be dependent, and no such factorisation
+   would be available. *)
+Theorem rct3_correct (N : nat) :
+  fdist_log_val enc_3 dec_3 P (elab_exp enc_3 dec_3 (te_rct3 N)) y3
+  = dbind (P a3) (fun t => dmap (h3 t) (P z3)).
+Proof.
+rewrite rct3_log_law -(dmap_uncurry_prod (P a3) (P z3) h3).
+rewrite -(fdist_context_pair P a3_neq_z3) dmap_comp.
+by apply: dmap_eq => w.
+Qed.
+
+End Rct3Law.
+
+(* ===================================================================== *)
+(* THE INTERVENTIONAL LAW, AND WHAT THE TRIAL EARNS                       *)
+(* --------------------------------------------------------------------- *)
+(* [rct3_correct] says the trial's outcome law factorises as a mixture    *)
+(*                                                                        *)
+(*       dbind (P a3) (fun t => dmap (h3 t) (P z3)).                      *)
+(*                                                                        *)
+(* That is a statement about PUSHFORWARDS: nothing in it mentions do().   *)
+(* This block identifies the mixand.  [fdist_do] (Prob.v) is the law of Y *)
+(* in the model SURGERED at X -- X's mechanism replaced by a constant,    *)
+(* X's incoming edge from Z cut -- which is P(Y | do(X := t)) and has     *)
+(* nothing to do with any protocol.  The three solves below compute it,   *)
+(* and [fdist_do_rct3_Y] shows it is exactly the mixand above.            *)
+(*                                                                        *)
+(* [rct3_is_mixture_of_do] is then the causal reading of the trial:        *)
+(*                                                                        *)
+(*    the law the RANDOMIZED protocol logs at Y                           *)
+(*      = the P(a3)-mixture of the INTERVENTIONAL laws P(Y | do(X := t)). *)
+(*                                                                        *)
+(* The randomized side goes through the general bridge                    *)
+(* ([solve_rand_coin]: randomizing X with A's coin is setting X to that   *)
+(* coin), then the do-side solve [solve_do_rct3_Y].                       *)
+(* ===================================================================== *)
+
 Section Do3Law.
 Import GRing.Theory.
 Local Open Scope ring_scope.
@@ -363,7 +312,7 @@ Qed.
    instrument for a causal quantity. *)
 Theorem rct3_is_mixture_of_do (N : nat) :
   fdist_log_val enc_3 dec_3 P (elab_exp enc_3 dec_3 (te_rct3 N)) y3
-  = dbind (P x3) (fun t => fdist_do enc_3 dec_3 tF_3 P x3 t y3).
+  = dbind (P a3) (fun t => fdist_do enc_3 dec_3 tF_3 P x3 t y3).
 Proof.
 rewrite (rct3_correct P N); apply: dbind_eq => t.
 by rewrite fdist_do_rct3_Y.
@@ -411,7 +360,7 @@ Proof. rewrite /rct3_var /te_rct3; reflexivity. Qed.
 (* CHEBYSHEV FORM.  The empirical frequency of [v] in the logged column at
    Y is within [eps] of the do-mixture, except on an event of probability
    at most V / (te_size * eps^2).  Nothing is assumed about the allocation
-   law [P x3] or the confounder's law [P z3]: the structural work was done
+   law [P a3] or the confounder's law [P z3]: the structural work was done
    by [rct3_is_mixture_of_do] and the probabilistic work by [emp_lln_any],
    which knows nothing about this protocol. *)
 Theorem rct3_emp_converges (N : nat) (v : dom_3 y3) (eps : R) :
@@ -419,7 +368,7 @@ Theorem rct3_emp_converges (N : nat) (v : dom_3 y3) (eps : R) :
   `Pr[ (normr `o
         ((@emp_freq G3 dom_3 enc_3 dec_3 R P
             (elab_exp enc_3 dec_3 (te_rct3 N.+1)) y3 v N)
-         `-cst (dbind (P x3)
+         `-cst (dbind (P a3)
                   (fun t => fdist_do enc_3 dec_3 tF_3 P x3 t y3) v))) >= eps ]
   <= rct3_var v / ((te_size (te_rct3 N.+1))%:R * eps ^+ 2).
 Proof.
@@ -440,7 +389,7 @@ Corollary rct3_emp_converges_eps_delta (v : dom_3 y3) (eps delta : R) :
     `Pr[ (normr `o
           ((@emp_freq G3 dom_3 enc_3 dec_3 R P
               (elab_exp enc_3 dec_3 (te_rct3 N.+1)) y3 v N)
-           `-cst (dbind (P x3)
+           `-cst (dbind (P a3)
                     (fun t => fdist_do enc_3 dec_3 tF_3 P x3 t y3) v))) >= eps ]
     <= delta.
 Proof.
@@ -627,7 +576,7 @@ Qed.
    confounded design produces and the causal quantity it is mistaken for. *)
 Corollary obs3_is_not_do_mixture (N : nat) :
   fdist_log_val enc_3 dec_3 (@P_3 R) (elab_exp enc_3 dec_3 (te_obs3 N)) y3
-  <> dbind (@P_3 R x3) (fun t => fdist_do enc_3 dec_3 tF_3 (@P_3 R) x3 t y3).
+  <> dbind (@P_3 R a3) (fun t => fdist_do enc_3 dec_3 tF_3 (@P_3 R) x3 t y3).
 Proof.
 move=> Heq; apply: (@rct3_differs_from_obs3 N).
 by rewrite Heq; exact: (rct3_is_mixture_of_do (@P_3 R) N).
@@ -663,13 +612,13 @@ Definition te_rct3_full (N : nat) : texperiment dom_3 :=
   mk_texperiment
     (Main.label_of Main.G_3)
     tF_3
-    (@TRandomize G3 dom_3 x3 :: @TMeasure G3 dom_3 x3
+    (@TRandomize G3 dom_3 x3 a3 :: @TMeasure G3 dom_3 x3
        :: @TMeasure G3 dom_3 y3 :: nil)
     N.
 
 Example te_rct3_full_elaborates (N : nat) :
   Main.ops (elab_exp enc_3 dec_3 (te_rct3_full N))
-  = (Main.Randomize 1 :: Main.Measure 1 :: Main.Measure 2 :: nil)%N.
+  = (Main.Randomize 1 4 :: Main.Measure 1 :: Main.Measure 2 :: nil)%N.
 Proof. reflexivity. Qed.
 
 (* both columns exist now -- this is what [te_rct3] lacks *)
@@ -680,25 +629,26 @@ Example te_rct3_full_measures_Y (N : nat) :
   is_measured (te_rct3_full N) y3 = true.
 Proof. reflexivity. Qed.
 
-(* the X column logs the RANDOMIZED draw: X's own exogenous slot, which by
-   the product form of [fdist_context] is independent of every other slot.
+(* the X column logs the RANDOMIZED draw: A's coin, whose slot by the
+   product form of [fdist_context] is independent of every other slot.
    That independence is the whole reason conditioning on this column is
    legitimate, and it is what fails under [te_obs3], where X's logged value
    would be [bias (w z3)] and selecting on it would select on Z. *)
 Lemma log_val_rct3_full_X (N : nat) (w : context dom_3) :
-  log_val enc_3 dec_3 (elab_exp enc_3 dec_3 (te_rct3_full N)) w x3 = w x3.
+  log_val enc_3 dec_3 (elab_exp enc_3 dec_3 (te_rct3_full N)) w x3 = w a3.
 Proof.
-rewrite /log_val /elab_exp /elab_ops /= eval_rct3_X_cut /=.
-by rewrite enc_3K.
+rewrite (@log_val_randomized G3 dom_3 enc_3 dec_3 (te_rct3_full N) x3 a3 x3
+           [:: x3; y3] w erefl (mem_head _ _)).
+exact: solve_rand_rct3_X.
 Qed.
 
-(* and the Y column is unchanged: measuring X did not perturb the solve *)
 Lemma log_val_rct3_full_Y (N : nat) (w : context dom_3) :
   log_val enc_3 dec_3 (elab_exp enc_3 dec_3 (te_rct3_full N)) w y3
-  = h3 (w x3) (w z3).
+  = h3 (w a3) (w z3).
 Proof.
-rewrite /log_val /elab_exp /elab_ops /= eval_rct3_Y_cut /=.
-by rewrite enc_3K.
+rewrite (@log_val_randomized G3 dom_3 enc_3 dec_3 (te_rct3_full N) x3 a3 y3
+           [:: x3; y3] w erefl); last by rewrite !inE eqxx orbT.
+exact: solve_rand_rct3_Y.
 Qed.
 
 Section Rct3FullLaw.
@@ -710,9 +660,9 @@ Variable P : forall n : Node G3, R.-fdist (dom_3 n).
 (* the X column's law is the allocation law itself *)
 Lemma rct3_full_X_law (N : nat) :
   fdist_log_val enc_3 dec_3 P (elab_exp enc_3 dec_3 (te_rct3_full N)) x3
-  = P x3.
+  = P a3.
 Proof.
-rewrite /fdist_log_val -(fdist_context_marginal P x3).
+rewrite /fdist_log_val -(fdist_context_marginal P a3).
 by apply: dmap_eq => w; exact: log_val_rct3_full_X.
 Qed.
 
@@ -724,17 +674,17 @@ Qed.
    [rct3_is_mixture_of_do], which is its second marginal. *)
 Theorem rct3_full_joint (N : nat) :
   fdist_log_pair enc_3 dec_3 P (elab_exp enc_3 dec_3 (te_rct3_full N)) x3 y3
-  = dbind (P x3)
+  = dbind (P a3)
       (fun x => dmap (fun y => (x, y)) (fdist_do enc_3 dec_3 tF_3 P x3 x y3)).
 Proof.
 rewrite /fdist_log_pair.
-transitivity (dmap (fun w : context dom_3 => (w x3, h3 (w x3) (w z3)))
+transitivity (dmap (fun w : context dom_3 => (w a3, h3 (w a3) (w z3)))
                    (fdist_context P)).
   apply: dmap_eq => w.
   by rewrite log_val_rct3_full_X log_val_rct3_full_Y.
-transitivity (dbind (P x3) (fun x => dmap (fun z => (x, h3 x z)) (P z3))).
-  rewrite -(dmap_uncurry_prod (P x3) (P z3) (fun x z => (x, h3 x z))).
-  rewrite -(fdist_context_pair P x3_neq_z3) dmap_comp.
+transitivity (dbind (P a3) (fun x => dmap (fun z => (x, h3 x z)) (P z3))).
+  rewrite -(dmap_uncurry_prod (P a3) (P z3) (fun x z => (x, h3 x z))).
+  rewrite -(fdist_context_pair P a3_neq_z3) dmap_comp.
   by apply: dmap_eq => w.
 apply: dbind_eq => x; rewrite (fdist_do_rct3_Y P x) dmap_comp.
 by apply: dmap_eq => z.
@@ -744,7 +694,7 @@ Qed.
    does subsume the earlier theorem *)
 Corollary rct3_full_Y_law (N : nat) :
   fdist_log_val enc_3 dec_3 P (elab_exp enc_3 dec_3 (te_rct3_full N)) y3
-  = dbind (P x3) (fun x => fdist_do enc_3 dec_3 tF_3 P x3 x y3).
+  = dbind (P a3) (fun x => fdist_do enc_3 dec_3 tF_3 P x3 x y3).
 Proof.
 rewrite -(fdist_log_pair_snd enc_3 dec_3 P
             (elab_exp enc_3 dec_3 (te_rct3_full N)) x3 y3).
@@ -759,7 +709,7 @@ Qed.
    itself needs no such condition (see [fdist_do_rct3_Y]): overlap is about
    ESTIMATING the do-law, not about its existence. *)
 Theorem rct3_full_cond (N : nat) (x : dom_3 x3) (y : dom_3 y3) :
-  P x3 x != 0 ->
+  P a3 x != 0 ->
   cPr (fdist_context P)
       (@outcome_set G3 dom_3 enc_3 dec_3
          (elab_exp enc_3 dec_3 (te_rct3_full N)) y3 y)
@@ -792,7 +742,7 @@ Local Open Scope proba_scope.
 (* events -- and so [Pr] of the conditioning arm -- stay fixed while the   *)
 (* sample size is quantified.                                             *)
 (*                                                                        *)
-(* The overlap hypothesis is [0 < P x3 x]: the allocation must actually    *)
+(* The overlap hypothesis is [0 < P a3 x]: the allocation must actually    *)
 (* put units in the arm.  Nothing else about [P] is assumed -- and note    *)
 (* this condition is absent from [fdist_do_rct3_Y], because the            *)
 (* interventional law exists whether or not the trial estimates it.        *)
@@ -805,7 +755,7 @@ Proof. exact: elab_exp_size. Qed.
 
 Theorem rct3_full_emp_cond_converges (x : dom_3 x3) (y : dom_3 y3)
     (eps delta : R) :
-  0 < eps -> 0 < delta -> 0 < P x3 x ->
+  0 < eps -> 0 < delta -> 0 < P a3 x ->
   exists N0 : nat, forall N : nat, (N0 <= N)%N ->
     `Pr[ (normr `o
           ((@emp_cond G3 dom_3 R P
@@ -816,7 +766,7 @@ Theorem rct3_full_emp_cond_converges (x : dom_3 x3) (y : dom_3 y3)
 Proof.
 move=> Heps Hdelta Hx.
 have HB : Pr (fdist_context P) (@outcome_set G3 dom_3 enc_3 dec_3 e3 x3 x)
-          = P x3 x.
+          = P a3 x.
   by rewrite Pr_outcome /e3 rct3_full_X_law.
 rewrite -(rct3_full_cond 1 y (lt0r_neq0 Hx)).
 apply: emp_cond_converges => //.
@@ -836,7 +786,7 @@ Qed.
 (* law, with [rct3_full_cond] discharging the identification hypothesis    *)
 (* value by value.  Overlap is still the only assumption on [P].           *)
 Theorem rct3_full_emp_cond_converges_all (x : dom_3 x3) (eps delta : R) :
-  0 < eps -> 0 < delta -> 0 < P x3 x ->
+  0 < eps -> 0 < delta -> 0 < P a3 x ->
   exists N0 : nat, forall N : nat, (N0 <= N)%N ->
     Pr (fdist_sample P N.+1)
        (\bigcup_(y : dom_3 y3)
@@ -848,7 +798,7 @@ Theorem rct3_full_emp_cond_converges_all (x : dom_3 x3) (eps delta : R) :
 Proof.
 move=> Heps Hdelta Hx.
 have HB : Pr (fdist_context P) (@outcome_set G3 dom_3 enc_3 dec_3 e3 x3 x)
-          = P x3 x.
+          = P a3 x.
   by rewrite Pr_outcome /e3 rct3_full_X_law.
 apply: emp_cond_converges_fam => //.
   by rewrite HB.
@@ -862,14 +812,12 @@ Qed.
    believable rather than merely plausible. *)
 Example rct3_full_joint_is_general (N : nat) :
   fdist_log_pair enc_3 dec_3 P (elab_exp enc_3 dec_3 (te_rct3_full N)) x3 y3
-  = dbind (P x3) (fun x => dmap (fun y => (x, y))
+  = dbind (P a3) (fun x => dmap (fun y => (x, y))
                    (fdist_do enc_3 dec_3 tF_3 P x3 x y3)).
 Proof.
-apply: (@rand_full_joint G3 dom_3 enc_3 dec_3 enc_3K R P
-          (te_rct3_full N) x3 y3).
-- exact: G3_wf.
-- exact: G3_acyc.
-- by [].
+rewrite -(fdist_alloc3 P).
+exact: (@rand_full_joint G3 dom_3 enc_3 dec_3 enc_3K R P
+          (te_rct3_full N) x3 a3 y3 G3_wf G3_acyc a3_isolated a3_neq_x3 y3_neq_a3 erefl).
 Qed.
 
 (* the empirical chain generalises too: [rct3_full_emp_cond_converges] is
@@ -877,7 +825,7 @@ Qed.
    IS [e3]. *)
 Example rct3_full_emp_is_general (x : dom_3 x3) (y : dom_3 y3)
     (eps delta : R) :
-  0 < eps -> 0 < delta -> 0 < P x3 x ->
+  0 < eps -> 0 < delta -> 0 < P a3 x ->
   exists N0 : nat, forall N : nat, (N0 <= N)%N ->
     `Pr[ (normr `o
           ((@emp_cond G3 dom_3 R P
@@ -887,8 +835,10 @@ Example rct3_full_emp_is_general (x : dom_3 x3) (y : dom_3 y3)
     <= delta.
 Proof.
 move=> Heps Hdelta Hx.
-apply: (@rand_full_emp_cond_converges G3 dom_3 enc_3 dec_3 enc_3K R P
-          (te_rct3_full 1) x3 y3 x y eps delta) => //.
+have Hx' : 0 < fdist_alloc enc_3 dec_3 P tF_3 x3 a3 x by rewrite fdist_alloc3.
+exact: (@rand_full_emp_cond_converges G3 dom_3 enc_3 dec_3 enc_3K R P
+          (te_rct3_full 1) x3 a3 y3 x y eps delta G3_wf G3_acyc a3_isolated
+          a3_neq_x3 y3_neq_a3 erefl Heps Hdelta Hx').
 Qed.
 
 End Rct3FullLaw.
@@ -919,13 +869,13 @@ Definition te_rct3_cov (N : nat) : texperiment dom_3 :=
   mk_texperiment
     (Main.label_of Main.G_3)
     tF_3
-    (@TRandomize G3 dom_3 x3 :: @TMeasure G3 dom_3 x3
+    (@TRandomize G3 dom_3 x3 a3 :: @TMeasure G3 dom_3 x3
        :: map (@TMeasure G3 dom_3) cols_rct3)
     N.
 
 Example te_rct3_cov_elaborates (N : nat) :
   Main.ops (elab_exp enc_3 dec_3 (te_rct3_cov N))
-  = (Main.Randomize 1 :: Main.Measure 1 :: Main.Measure 2
+  = (Main.Randomize 1 4 :: Main.Measure 1 :: Main.Measure 2
        :: Main.Measure 3 :: nil)%N.
 Proof. reflexivity. Qed.
 
@@ -945,21 +895,23 @@ Variable P : forall n : Node G3, R.-fdist (dom_3 n).
 Theorem rct3_cov_joint (N : nat) :
   fdist_log_arm_rec enc_3 dec_3 P
     (elab_exp enc_3 dec_3 (te_rct3_cov N)) x3 cols_rct3
-  = dbind (P x3) (fun x => dmap (fun y => (x, y))
+  = dbind (P a3) (fun x : dom_3 x3 => dmap (fun y => (x, y))
                    (fdist_do_rec enc_3 dec_3 P tF_3 x cols_rct3)).
 Proof.
-apply: (@rand_many_joint G3 dom_3 enc_3 dec_3 enc_3K R P
-          (te_rct3_cov N) x3 2 cols_rct3).
-- exact: G3_wf.
-- exact: G3_acyc.
-- by [].
+rewrite -(fdist_alloc3 P).
+have Hms : a3 \notin cols_rct3 by [].
+have Hops : te_ops (te_rct3_cov N) = @TRandomize G3 dom_3 x3 a3 :: @TMeasure G3 dom_3 x3
+              :: map (@TMeasure G3 dom_3) cols_rct3 by [].
+exact: (@rand_many_joint G3 dom_3 enc_3 dec_3 enc_3K R P
+          (te_rct3_cov N) x3 a3 2 cols_rct3 G3_wf G3_acyc a3_isolated a3_neq_x3
+          Hms Hops).
 Qed.
 
 (* ...and in any arm the allocation law fills, conditioning on the
    recorded treatment gives that interventional joint outright *)
 Corollary rct3_cov_cond (N : nat) (x : dom_3 x3)
     (y : logrec dom_3 cols_rct3) :
-  P x3 x != 0 ->
+  P a3 x != 0 ->
   cPr (fdist_context P)
       (@record_set G3 dom_3 enc_3 dec_3
          (elab_exp enc_3 dec_3 (te_rct3_cov N)) 2 cols_rct3 y)
@@ -968,8 +920,10 @@ Corollary rct3_cov_cond (N : nat) (x : dom_3 x3)
   = fdist_do_rec enc_3 dec_3 P tF_3 x cols_rct3 y.
 Proof.
 move=> Hpos.
-apply: (@rand_many_cond G3 dom_3 enc_3 dec_3 enc_3K R P
-          (te_rct3_cov N) x3 2 cols_rct3 x y) => //.
+have Hpos' : fdist_alloc enc_3 dec_3 P tF_3 x3 a3 x != 0 by rewrite fdist_alloc3.
+exact: (@rand_many_cond G3 dom_3 enc_3 dec_3 enc_3K R P
+          (te_rct3_cov N) x3 a3 2 cols_rct3 x y G3_wf G3_acyc a3_isolated
+          a3_neq_x3 isT erefl Hpos').
 Qed.
 
 (* the Y column on its own is STILL identified, confounder column and all:
@@ -977,7 +931,7 @@ Qed.
    also logs z3.  Logging a covariate -- even the confounder -- costs the
    treatment-effect claim nothing. *)
 Corollary rct3_cov_Y_cond (N : nat) (x : dom_3 x3) (y : dom_3 y3) :
-  P x3 x != 0 ->
+  P a3 x != 0 ->
   cPr (fdist_context P)
       (@outcome_set G3 dom_3 enc_3 dec_3
          (elab_exp enc_3 dec_3 (te_rct3_cov N)) y3 y)
@@ -986,15 +940,18 @@ Corollary rct3_cov_Y_cond (N : nat) (x : dom_3 x3) (y : dom_3 y3) :
   = fdist_do enc_3 dec_3 tF_3 P x3 x y3 y.
 Proof.
 move=> Hpos.
-apply: (@rand_many_cond_col G3 dom_3 enc_3 dec_3 enc_3K R P
-          (te_rct3_cov N) x3 y3 2 cols_rct3 x y) => //.
+have Hpos' : fdist_alloc enc_3 dec_3 P tF_3 x3 a3 x != 0 by rewrite fdist_alloc3.
+have Hn : y3 \in x3 :: cols_rct3 by rewrite !inE eqxx orbT.
+exact: (@rand_many_cond_col G3 dom_3 enc_3 dec_3 enc_3K R P
+          (te_rct3_cov N) x3 a3 y3 2 cols_rct3 x y G3_wf G3_acyc a3_isolated
+          a3_neq_x3 erefl Hn y3_neq_a3 Hpos').
 Qed.
 
 (* and the whole three-column table converges: with confidence [1 - delta]
    every cell of arm x's joint (response, covariate) table is within [eps]
    of its interventional value, simultaneously *)
 Example rct3_cov_emp_converges_all (x : dom_3 x3) (eps delta : R) :
-  0 < eps -> 0 < delta -> 0 < P x3 x ->
+  0 < eps -> 0 < delta -> 0 < P a3 x ->
   exists N0 : nat, forall N : nat, (N0 <= N)%N ->
     Pr (fdist_sample P N.+1)
        (\bigcup_(y : logrec dom_3 cols_rct3)
@@ -1007,8 +964,10 @@ Example rct3_cov_emp_converges_all (x : dom_3 x3) (eps delta : R) :
     <= delta.
 Proof.
 move=> Heps Hdelta Hx.
-apply: (@rand_many_emp_cond_converges_all G3 dom_3 enc_3 dec_3 enc_3K R P
-          (te_rct3_cov 1) x3 2 cols_rct3 x eps delta) => //.
+have Hx' : 0 < fdist_alloc enc_3 dec_3 P tF_3 x3 a3 x by rewrite fdist_alloc3.
+exact: (@rand_many_emp_cond_converges_all G3 dom_3 enc_3 dec_3 enc_3K R P
+          (te_rct3_cov 1) x3 a3 2 cols_rct3 x eps delta G3_wf G3_acyc a3_isolated
+          a3_neq_x3 isT erefl Heps Hdelta Hx').
 Qed.
 
 End Rct3CovLaw.
