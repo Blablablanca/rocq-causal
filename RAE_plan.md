@@ -164,12 +164,12 @@ Note for the defense: Adequacy I has a short proof because both semantics share
 
 | file | holds |
 |---|---|
-| `Main.v` | labels, operations, `unit_state`, the runner, `eval`, backdoor |
-| `Correctness.v` | surgery facts, `randomize_semantic_do`, runner correctness |
-| `Prob.v` | typed boundary (`Node`, `dom`, `context`, `elab`), infotheo wrappers, `fdist_context`, `solve_do`, `emp_rV`, `solve_unfold` |
-| `TypedExp.v` | typed operations, row laws, `cPr`, sample, dataset, identification, convergence |
-| `Denot.v` | denotational semantics and both adequacy theorems |
-| `Rct2.v`, `Rct3.v` | two-node and confounded trials; `Rct3` is the one that computes numbers |
+| `Main.v` | labels (incl. `Allocation`), operations, well-formedness, the surgeries `cut_aug` / `wire_aug`, `unit_state`, the runner, `eval`, backdoor, `simple_rct` |
+| `Correctness.v` | surgery facts, acyclicity of the wiring, `parent_induction`, `randomize_semantic_do`, runner correctness, backdoor for the RCT |
+| `Prob.v` | typed boundary (`Node`, `dom`, `context`, `elab`), infotheo wrappers, `fdist_context`, `solve_do`, `solve_rand`, `alloc` / `coin`, `emp_rV`, `solve_unfold` |
+| `TypedExp.v` | typed operations, row laws, `cPr`, the allocation law `fdist_alloc`, sample, dataset, identification, convergence |
+| `Denot.v` | denotational semantics, both adequacy theorems, `denot_rand_mixture` |
+| `Rct2.v`, `Rct3.v` | two-node and confounded trials, each with a coin node; `Rct3` is the one that computes numbers |
 | `BackdoorSet.v` | multi-treatment backdoor |
 | `Demo.v` | drives the runner for the web demo; no proof depends on it |
 
