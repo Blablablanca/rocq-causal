@@ -732,6 +732,31 @@ Proof.
   intros p U U' st. apply cur_graph_run_unit_total. reflexivity.
 Qed.
 
+(* The same for the MECHANISM component: the mechanisms a run leaves behind
+   depend only on the structural state it started from, never on the unit.
+   With [cur_graph_run_unit_total] this says the whole structural part
+   (G, F) of a run is shared by every unit -- so a semantics on laws can
+   carry it as plain data next to the law, and only [Measure] touches the
+   law. *)
+Lemma cur_fun_run_unit_total : forall (p : operations) (U U' : raw_context)
+    (st st' : unit_state),
+  cur_graph st = cur_graph st' ->
+  cur_fun st = cur_fun st' ->
+  cur_fun (run_unit_total U st p) = cur_fun (run_unit_total U' st' p).
+Proof.
+  induction p as [| op p' IH]; intros U U' st st' Hg Hf.
+  - exact Hf.
+  - simpl. apply IH; destruct op as [n v | n | n]; simpl;
+      try rewrite Hg; try rewrite Hf; reflexivity.
+Qed.
+
+Corollary cur_fun_run_unit_total_U : forall (p : operations) (U U' : raw_context)
+    (st : unit_state),
+  cur_fun (run_unit_total U st p) = cur_fun (run_unit_total U' st p).
+Proof.
+  intros p U U' st. apply cur_fun_run_unit_total; reflexivity.
+Qed.
+
 (* ===================================================================== *)
 (* Backdoor criterion — syntactic and semantic                           *)
 (* ===================================================================== *)

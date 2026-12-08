@@ -733,6 +733,84 @@ rewrite /solve /Main.eval Hval.
 exact: encK.
 Qed.
 
+(* --- general elaboration correctness (M5e) --------------------------- *)
+
+(* POSITIONAL -> KEYED, step 1.  What dsep-core hands a mechanism is the
+   list of its parents' values, read out of [find_values] in the order of
+   the list asked for.  Each entry is the solver's own answer at that
+   node:
+       pa = [ eval m | m <- L ]
+   Any sublist [L'] of [L] works, which is what lets the induction run on
+   [L'] while [Pv] stays the assignment built from all of [L]. *)
+Lemma parent_assignments_eval (g : @graphfun nat) (U : assignments nat)
+    (L : nodes) (Pv : assignments nat) :
+  G_well_formed G = true -> contains_cycle G = false ->
+  is_assignment_for U (nodes_in_graph G) = true ->
+  (forall u, In u L -> node_in_graph u G = true) ->
+  find_values G g L U [::] = Some Pv ->
+  forall (L' : nodes) (pa : list nat),
+    (forall m, In m L' -> In m L) ->
+    get_parent_assignments Pv L' = Some pa ->
+    pa = [seq Main.eval G g m U | m <- L'].
+Proof.
+move=> Hwf Hcyc HU HL Hfvs; elim=> [|h t IH] pa Hsub /=; first by case=> <-.
+case Hh: (get_assigned_value Pv h) => [x|] //.
+case Ht: (get_parent_assignments Pv t) => [l|] // [<-].
+have Hfv : find_value G g h U [::] = Some x.
+  exact: (@find_values_get_assigned_2 nat G g L U [::] Pv x h
+            (conj Hwf (conj Hcyc HU))
+            (conj Hfvs (conj (Hsub h (or_introl erefl)) HL)) Hh).
+rewrite /Main.eval Hfv (IH l) // => m Hm.
+by apply: Hsub; right.
+Qed.
+
+(* POSITIONAL -> KEYED, step 2.  Looking a member up by its [index] in a
+   mapped list gives the map at that member:
+       nth (map f L) (index x L) = f x        when x ∈ L *)
+Lemma nth_default_map_index (f : node -> nat) (L : nodes) (x : node) :
+  x \in L -> nth_default 0 [seq f m | m <- L] (index x L) = f x.
+Proof.
+elim: L => [|h t IH] //=; rewrite inE => Hx.
+case: (eqVneq h x) => [->|Hhx] //.
+rewrite eq_sym (negbTE Hhx) in Hx.
+exact: IH.
+Qed.
+
+(* M5e, GENERAL ELABORATION CORRECTNESS.  The solver computes what the
+   typed mechanism SAYS, at every node, in every well-formed acyclic
+   model:
+       solve F w n = F n (w n) (λ p. solve F w p)
+   The parent view handed to [tF n] reads each declared parent's own
+   solved value.  [solve_source] is the case [find_parents = nil].
+
+   No graph induction: dsep-core already proves that the value at n is
+   the mechanism applied to the parents' values in [find_parents] order
+   ([find_value_evaluates_to_g]).  What is left is the positional ↔ keyed
+   correspondence -- [elab] reads parent p at position [index p] of that
+   list -- which the two lemmas above settle.  Only [encK] is needed,
+   never range closure [enc (dec m) = m]. *)
+Lemma solve_unfold (tF : tgraphfun) (w : context) (n : Node) :
+  G_well_formed G = true -> contains_cycle G = false ->
+  solve tF w n = tF n (w n) (fun p _ => solve tF w p).
+Proof.
+move=> Hwf Hcyc.
+have [Pv [Hfvs [pa [Hpa [unobs [Hu Hfv]]]]]] :=
+  find_value_evaluates_to_g G (elab tF) (to_assign w) (ssval n)
+    (conj (conj Hwf Hcyc)
+          (conj (to_assign_complete w) (node_in_graph_ssval n))).
+move: Hu; rewrite to_assign_get => -[Hu]; subst unobs.
+have HL : forall u, In u (find_parents (ssval n) G) -> node_in_graph u G = true
+  by move=> u; exact: parents_in_graph.
+have Hpa' := parent_assignments_eval Hwf Hcyc (to_assign_complete w) HL Hfvs
+               (fun m Hm => Hm) (esym Hpa).
+rewrite /solve /Main.eval Hfv /elab o_node_self /= !encK.
+congr (tF n (w n) _).
+apply: functional_extensionality_dep => p.
+apply: functional_extensionality_dep => Hp.
+congr (dec p _).
+by rewrite Hpa' nth_default_map_index.
+Qed.
+
 (* --- intervening: the typed do-surgery ------------------------------- *)
 
 (* [solve] above runs the model as given.  [solve_do a v] runs the model
@@ -1464,4 +1542,3 @@ Proof.
 have [Hwf [Hcyc _]] := Main.wf_G_3.
 by apply: find_value_to_assign.
 Qed.
-

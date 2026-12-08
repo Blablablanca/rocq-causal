@@ -995,6 +995,63 @@ apply: (@cPr_obs_eq (dom a) (logrec ms)
   by rewrite -/(fdist_log_val _ a) (@rand_many_fst_law te a k ms Hwf Hcyc Hops).
 Qed.
 
+(* THE CONTRAST.  The first statement about TWO arms at once: the
+   difference a trial reports between arm x and arm x' is the difference
+   of the interventional laws,
+       P_e(ms = y | a = x) − P_e(ms = y | a = x′)
+         = P(ms = y | do(a := x)) − P(ms = y | do(a := x′))
+   Both arms must be filled: P_a(x) ≠ 0 and P_a(x′) ≠ 0.  "Not a point
+   mass" would be the wrong condition -- three arms with P_a supported on
+   {x₁, x₃} is not a point mass, yet cannot compare x₁ with x₂.
+   x = x′ is allowed; both sides are then 0.
+
+   D18 NOTE: today [Randomize a] reads a's own noise slot, so the
+   allocation law is [P a].  Once D18 is built (the coin on an extra
+   [Allocation] node r), the side condition becomes P_r(x) ≠ 0 ∧
+   P_r(x′) ≠ 0. *)
+Corollary rand_many_contrast (te : texperiment dom) (a : Node G)
+    (k : nat) (ms : k.-tuple (Node G)) (x x' : dom a) (y : logrec ms) :
+  G_well_formed G = true -> contains_cycle G = false ->
+  te_ops te = @TRandomize G dom a :: @TMeasure G dom a
+                :: map (@TMeasure G dom) ms ->
+  P a x != 0 -> P a x' != 0 ->
+  cPr (fdist_context P) (@record_set (elab_exp enc dec te) k ms y)
+                        (@outcome_set (elab_exp enc dec te) a x)
+  - cPr (fdist_context P) (@record_set (elab_exp enc dec te) k ms y)
+                          (@outcome_set (elab_exp enc dec te) a x')
+  = fdist_do_rec (te_mech te) x ms y - fdist_do_rec (te_mech te) x' ms y.
+Proof.
+move=> Hwf Hcyc Hops Hx Hx'.
+by rewrite (@rand_many_cond te a k ms x y Hwf Hcyc Hops Hx)
+           (@rand_many_cond te a k ms x' y Hwf Hcyc Hops Hx').
+Qed.
+
+(* ...and the AVERAGE effect of any score f on the table, by summing the
+   per-cell contrast.  With f an outcome score this is the average
+   treatment effect between arms x and x':
+       Σ_y f(y)·P_e(ms = y | a = x) − Σ_y f(y)·P_e(ms = y | a = x′)
+         = Σ_y f(y)·P(ms = y | do(a := x)) − Σ_y f(y)·P(ms = y | do(a := x′))
+   Same side condition, same D18 note as above. *)
+Corollary rand_many_contrast_mean (te : texperiment dom) (a : Node G)
+    (k : nat) (ms : k.-tuple (Node G)) (x x' : dom a) (f : logrec ms -> R) :
+  G_well_formed G = true -> contains_cycle G = false ->
+  te_ops te = @TRandomize G dom a :: @TMeasure G dom a
+                :: map (@TMeasure G dom) ms ->
+  P a x != 0 -> P a x' != 0 ->
+  \sum_(y : logrec ms) f y *
+     cPr (fdist_context P) (@record_set (elab_exp enc dec te) k ms y)
+                           (@outcome_set (elab_exp enc dec te) a x)
+  - \sum_(y : logrec ms) f y *
+     cPr (fdist_context P) (@record_set (elab_exp enc dec te) k ms y)
+                           (@outcome_set (elab_exp enc dec te) a x')
+  = \sum_(y : logrec ms) f y * fdist_do_rec (te_mech te) x ms y
+    - \sum_(y : logrec ms) f y * fdist_do_rec (te_mech te) x' ms y.
+Proof.
+move=> Hwf Hcyc Hops Hx Hx'.
+rewrite -!sumrB; apply: eq_bigr => y _; rewrite -!mulrBr.
+by rewrite (@rand_many_contrast te a k ms x x' y Hwf Hcyc Hops Hx Hx').
+Qed.
+
 (* --- one column at a time: adding columns cannot break identification --
    The many-column protocol still factorises against ANY ONE of its
    columns.  That is the precise sense in which logging covariates is
@@ -1479,6 +1536,246 @@ apply: emp_cond_converges_fam => //.
   by rewrite HB.
 move=> y.
 exact: (esym (@rand_many_cond te a k ms x y Hwf Hcyc Hops (lt0r_neq0 Hx))).
+Qed.
+
+
+(* ===================================================================== *)
+(* UNIFORM OVER A FINITE INDEX, BY THE UNION BOUND                       *)
+(* --------------------------------------------------------------------- *)
+(* The [_fam] results above get "every member at once" for free because  *)
+(* one Chebyshev slack serves the whole family.  That fails across ARMS: *)
+(* each arm conditions on its own event, so each gets its own slack and  *)
+(* its own [N0].  The plain union bound still works, at a price of       *)
+(* #|index| in the confidence:                                           *)
+(*     ∀ i ∈ S. ∃ N0. ∀ N ≥ N0. Pr(E_N i) ≤ δ                            *)
+(*   ⟹ ∃ N0. ∀ N ≥ N0. Pr(⋃_{i ∈ S} E_N i) ≤ #|S| · δ                    *)
+(* with N0 the max of the per-index ones.  Call it with δ / #|S| to get  *)
+(* a plain δ back.                                                       *)
+(* ===================================================================== *)
+
+(* the Chebyshev tail eventually drops below any delta:
+       ∃ N0. ∀ N ≥ N0.  C / ((N+1) d) ≤ δ *)
+Lemma cheb_tail_small (C d delta : R) :
+  0 < d -> 0 < delta ->
+  exists N0 : nat, forall N : nat, (N0 <= N)%N ->
+    C / (N.+1%:R * d) <= delta.
+Proof.
+move=> Hd Hdelta.
+have Hpos : 0 < delta * d by rewrite mulr_gt0.
+exists (truncn (C / (delta * d))) => N HN.
+have Hx : C / (delta * d) < N.+1%:R.
+  apply: (lt_le_trans (truncnS_gt _)).
+  by rewrite ler_nat ltnS.
+move: Hx; rewrite ltr_pdivrMr // => Hlt.
+rewrite ler_pdivrMr; last by rewrite mulr_gt0.
+by rewrite mulrCA; exact: ltW.
+Qed.
+
+(* THE UNION BOUND, eventual form *)
+Lemma union_converges (I : finType) (S : {set I})
+    (E : forall N : nat, I -> {set sample N.+1}) (delta : R) :
+  (forall i : I, i \in S -> exists N0 : nat, forall N : nat, (N0 <= N)%N ->
+     Pr (fdist_sample N.+1) (E N i) <= delta) ->
+  exists N0 : nat, forall N : nat, (N0 <= N)%N ->
+    Pr (fdist_sample N.+1) (\bigcup_(i in S) E N i) <= #|S|%:R * delta.
+Proof.
+move=> H.
+have H' : forall i : I, exists N0 : nat, i \in S ->
+    forall N : nat, (N0 <= N)%N -> Pr (fdist_sample N.+1) (E N i) <= delta.
+  move=> i; case: (boolP (i \in S)) => Hi; last by exists 0%N.
+  by have [N0 HN0] := H i Hi; exists N0.
+have [f Hf] := boolp.choice H'.
+exists (\max_(i in S) f i)%N => N HN.
+apply: (le_trans (Pr_bigcup _ _ _)).
+rewrite -sum1_card natr_sum mulr_suml; apply: ler_sum => i Hi.
+rewrite mul1r; apply: (Hf i Hi).
+apply: leq_trans HN.
+exact: leq_bigmax_cond.
+Qed.
+
+(* the event that the value [v] of [n]'s column is misreported by [eps] *)
+Lemma pr_freq_off (e : Main.experiment) (n : Node G) (v : dom n) (N : nat)
+    (eps : R) :
+  `Pr[ (normr `o ((@emp_freq e n v N) `-cst (fdist_log_val e n v))) >= eps ]
+  = Pr (fdist_sample N.+1)
+       [set s | eps <= `|@emp_freq e n v N s - fdist_log_val e n v|].
+Proof.
+rewrite /pr_geq /Pr; apply: eq_bigl => s.
+by rewrite !inE /comp_RV trans_sub_RV_appE.
+Qed.
+
+(* ALL VALUES OF ONE COLUMN AT ONCE.  With confidence 1 - #|dom n|·δ the
+   whole reported column -- the empirical law of [n] -- is within [eps]
+   of the population law at every value:
+       Pr( ∃ v ∈ dom n.  |emp_freq v − P_e(n = v)| ≥ ε )  ≤  #|dom n| · δ
+   No hypothesis on [e]: this lifts [emp_lln_any]. *)
+Theorem emp_lln_all (e : Main.experiment) (n : Node G) (eps delta : R) :
+  0 < eps -> 0 < delta ->
+  exists N0 : nat, forall N : nat, (N0 <= N)%N ->
+    Pr (fdist_sample N.+1)
+       (\bigcup_(v : dom n)
+          [set s | eps <= `|@emp_freq e n v N s - fdist_log_val e n v|])
+    <= #|dom n|%:R * delta.
+Proof.
+move=> Heps Hdelta.
+have Hv : forall v : dom n, v \in [set: dom n] ->
+    exists N0 : nat, forall N : nat, (N0 <= N)%N ->
+      Pr (fdist_sample N.+1)
+         [set s | eps <= `|@emp_freq e n v N s - fdist_log_val e n v|]
+      <= delta.
+  move=> v _.
+  have [N0 HN0] := cheb_tail_small
+    (`V (Ind (@outcome_set e n v) : {RV (fdist_context P) -> R^o}))
+    (exprn_gt0 2 Heps) Hdelta.
+  exists N0 => N HN; rewrite -pr_freq_off.
+  exact: (le_trans (@emp_lln_any e n v N eps Heps) (HN0 N HN)).
+have [N0 HN0] := @union_converges (dom n) [set: dom n]
+  (fun N v => [set s | eps <= `|@emp_freq e n v N s - fdist_log_val e n v|])
+  delta Hv.
+exists N0 => N HN.
+move: (HN0 N HN); rewrite cardsT.
+by have -> : \bigcup_(v in [set: dom n])
+               [set s | eps <= `|@emp_freq e n v N s - fdist_log_val e n v|]
+           = \bigcup_(v : dom n)
+               [set s | eps <= `|@emp_freq e n v N s - fdist_log_val e n v|]
+  by apply: eq_bigl => v; rewrite inE.
+Qed.
+
+(* --- any finite-valued observable of the units ------------------------ *)
+
+(* Tabulating an observable f over the sample is the i.i.d. average of the
+   indicator of "f = b":
+       emp(f(s₁), …, f(s_{N+1}))(b) = freq_N{ w | f w = b } *)
+Lemma emp_rV_obsE (B : finType) (f : context dom -> B) (b : B) (N : nat)
+    (s : sample N.+1) :
+  emp_rV (\row_i f (s ``_ i)) b = @emp_event (@obs_set B f b) N s.
+Proof.
+rewrite (emp_rV_sum_iid (fdist_context P) f b s).
+by rewrite /emp_event /GRing.scale /= mulrC.
+Qed.
+
+(* THE EMPIRICAL LAW OF ANY OBSERVABLE CONVERGES, at every value at once.
+   For any finite-valued function f of a unit's noise -- in particular a
+   unit's whole operational log, once it is put in a finite row type --
+   the table of f over N units is close to the law of f:
+       ∃ N₀. ∀ N ≥ N₀.
+         Pr( ∃ b ∈ B. |emp(f(s₁), …, f(s_{N+1}))(b) − (f_# P_U)(b)| ≥ ε )  ≤  #|B| · δ
+   [emp_lln_all] is the case f = one logged column. *)
+Theorem emp_obs_converges_all (B : finType) (f : context dom -> B)
+    (eps delta : R) :
+  0 < eps -> 0 < delta ->
+  exists N0 : nat, forall N : nat, (N0 <= N)%N ->
+    Pr (fdist_sample N.+1)
+       (\bigcup_(b : B)
+          [set s : sample N.+1 | eps <= `|emp_rV (\row_i f (s ``_ i)) b
+                            - dmap f (fdist_context P) b|])
+    <= #|B|%:R * delta.
+Proof.
+move=> Heps Hdelta.
+have Hb : forall b : B, b \in [set: B] ->
+    exists N0 : nat, forall N : nat, (N0 <= N)%N ->
+      Pr (fdist_sample N.+1)
+         [set s : sample N.+1 | eps <= `|emp_rV (\row_i f (s ``_ i)) b
+                           - dmap f (fdist_context P) b|]
+      <= delta.
+  move=> b _.
+  have [N0 HN0] := cheb_tail_small
+    (`V (Ind (@obs_set B f b) : {RV (fdist_context P) -> R^o}))
+    (exprn_gt0 2 Heps) Hdelta.
+  exists N0 => N HN.
+  have Heq : `Pr[ (normr `o ((@emp_event (@obs_set B f b) N)
+                     `-cst (Pr (fdist_context P) (@obs_set B f b)))) >= eps ]
+           = Pr (fdist_sample N.+1)
+               [set s : sample N.+1 | eps <= `|emp_rV (\row_i f (s ``_ i)) b
+                                 - dmap f (fdist_context P) b|].
+    rewrite Pr_obs /pr_geq /Pr; apply: eq_bigl => s.
+    by rewrite !inE /comp_RV trans_sub_RV_appE emp_rV_obsE.
+  rewrite -Heq.
+  exact: (le_trans (emp_event_lln (@obs_set B f b) N Heps) (HN0 N HN)).
+have [N0 HN0] := @union_converges B [set: B]
+  (fun N b => [set s : sample N.+1 | eps <= `|emp_rV (\row_i f (s ``_ i)) b
+                                - dmap f (fdist_context P) b|])
+  delta Hb.
+exists N0 => N HN.
+move: (HN0 N HN); rewrite cardsT.
+by have -> : \bigcup_(b in [set: B])
+               [set s : sample N.+1 | eps <= `|emp_rV (\row_i f (s ``_ i)) b
+                                 - dmap f (fdist_context P) b|]
+           = \bigcup_(b : B)
+               [set s : sample N.+1 | eps <= `|emp_rV (\row_i f (s ``_ i)) b
+                                 - dmap f (fdist_context P) b|]
+  by apply: eq_bigl => b; rewrite inE.
+Qed.
+
+(* ALL ARMS AT ONCE, one outcome column.  [rand_full_emp_cond_converges_all]
+   is uniform over outcome values but has one [N0] per arm.  Over every arm
+   with positive allocation mass at once:
+       Pr( ∃ x, P_a(x) > 0.  ∃ y.  |emp_cond(y | x) − P(n = y | do(a := x))| ≥ ε )
+         ≤  #|dom a| · δ *)
+Theorem rand_full_emp_cond_converges_all_arms (te : texperiment dom)
+    (a n : Node G) (eps delta : R) :
+  G_well_formed G = true -> contains_cycle G = false ->
+  te_ops te = @TRandomize G dom a :: @TMeasure G dom a
+                :: @TMeasure G dom n :: nil ->
+  0 < eps -> 0 < delta ->
+  exists N0 : nat, forall N : nat, (N0 <= N)%N ->
+    Pr (fdist_sample N.+1)
+       (\bigcup_(x in [set x : dom a | 0 < P a x])
+          \bigcup_(y : dom n)
+            @cond_off (@outcome_set (elab_exp enc dec te) n y)
+                      (@outcome_set (elab_exp enc dec te) a x)
+                      N (fdist_do enc dec (te_mech te) P a x n y) eps)
+    <= #|dom a|%:R * delta.
+Proof.
+move=> Hwf Hcyc Hops Heps Hdelta.
+have Hsupp : forall x : dom a, x \in [set x : dom a | 0 < P a x] -> 0 < P a x
+  by move=> x; rewrite inE.
+have [N0 HN0] := @union_converges (dom a) [set x : dom a | 0 < P a x]
+  (fun N x => \bigcup_(y : dom n)
+     @cond_off (@outcome_set (elab_exp enc dec te) n y)
+               (@outcome_set (elab_exp enc dec te) a x)
+               N (fdist_do enc dec (te_mech te) P a x n y) eps) delta
+  (fun x Hx => @rand_full_emp_cond_converges_all te a n x eps delta
+                 Hwf Hcyc Hops Heps Hdelta (Hsupp x Hx)).
+exists N0 => N HN.
+apply: (le_trans (HN0 N HN)).
+apply: ler_wpM2r; first exact: ltW.
+by rewrite ler_nat max_card.
+Qed.
+
+(* ALL ARMS AT ONCE, whole table: every cell of every arm's reported table,
+   simultaneously.  Lifts [rand_many_emp_cond_converges_all] the same way:
+       Pr( ∃ x, P_a(x) > 0.  ∃ y ∈ logrec ms.  cell (x, y) off by ε )
+         ≤  #|dom a| · δ *)
+Theorem rand_many_emp_cond_converges_all_arms (te : texperiment dom)
+    (a : Node G) (k : nat) (ms : k.-tuple (Node G)) (eps delta : R) :
+  G_well_formed G = true -> contains_cycle G = false ->
+  te_ops te = @TRandomize G dom a :: @TMeasure G dom a
+                :: map (@TMeasure G dom) ms ->
+  0 < eps -> 0 < delta ->
+  exists N0 : nat, forall N : nat, (N0 <= N)%N ->
+    Pr (fdist_sample N.+1)
+       (\bigcup_(x in [set x : dom a | 0 < P a x])
+          \bigcup_(y : logrec ms)
+            @cond_off (@record_set (elab_exp enc dec te) k ms y)
+                      (@outcome_set (elab_exp enc dec te) a x)
+                      N (fdist_do_rec (te_mech te) x ms y) eps)
+    <= #|dom a|%:R * delta.
+Proof.
+move=> Hwf Hcyc Hops Heps Hdelta.
+have Hsupp : forall x : dom a, x \in [set x : dom a | 0 < P a x] -> 0 < P a x
+  by move=> x; rewrite inE.
+have [N0 HN0] := @union_converges (dom a) [set x : dom a | 0 < P a x]
+  (fun N x => \bigcup_(y : logrec ms)
+     @cond_off (@record_set (elab_exp enc dec te) k ms y)
+               (@outcome_set (elab_exp enc dec te) a x)
+               N (fdist_do_rec (te_mech te) x ms y) eps) delta
+  (fun x Hx => @rand_many_emp_cond_converges_all te a k ms x eps delta
+                 Hwf Hcyc Hops Heps Hdelta (Hsupp x Hx)).
+exists N0 => N HN.
+apply: (le_trans (HN0 N HN)).
+apply: ler_wpM2r; first exact: ltW.
+by rewrite ler_nat max_card.
 Qed.
 
 
